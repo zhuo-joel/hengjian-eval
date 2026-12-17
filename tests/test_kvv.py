@@ -340,10 +340,12 @@ def test_model_change_invalidates_passed_kvv(client):
     })
     assert passed.json()["status"] == "passed"
 
-    client.app.state.db.execute(
-        "UPDATE models SET extra_body = ? WHERE id = ?",
-        (to_json({"style": "balanced", "reasoning_effort": "high"}), model["id"]),
-    )
+    updated = client.put(f"/api/models/{model['id']}", json={
+        "name": model["name"], "provider": model["provider"], "model": model["model"],
+        "base_url": model["base_url"], "api_key": "",
+        "extra_body": {"style": "balanced", "reasoning_effort": "high"},
+    })
+    assert updated.status_code == 200, updated.text
     listed = next(item for item in client.get("/api/models").json()["items"] if item["id"] == model["id"])
     assert listed["kvv"]["status"] == "stale"
     assert listed["kvv"]["verified"] is False

@@ -34,7 +34,10 @@ from .kvv import (
 )
 from .providers import PRESET_MAP, PROVIDER_PRESETS, ProviderError, chat_completion
 from .report import build_csv_report, build_html_report, build_json_report, normalize_result, summarize_results
-from .schemas import DatasetCreate, DatasetItemInput, KvvExternalResult, KvvRunCreate, ModelCreate, ModelTestRequest, RunCreate
+from .schemas import (
+    DatasetCreate, DatasetItemInput, KvvExternalResult, KvvRunCreate,
+    ModelCreate, ModelTestRequest, ModelUpdate, RunCreate,
+)
 from .seed import seed_demo
 
 load_dotenv(BASE_DIR / ".env")
@@ -221,6 +224,30 @@ def create_app(
         )
         row = get_db(request).get("SELECT * FROM models WHERE id = ?", (model_id,))
         return public_model(row, get_db(request))
+
+    @app.put("/api/models/{model_id}")
+    async def update_model(model_id: str, payload: ModelUpdate, request: Request):
+        db = get_db(request)
+        row = db.get("SELECT * FROM models WHERE id = ?", (model_id,))
+        if not row:
+            raise HTTPException(404, "模型配置不存在")
+        if payload.provider not in PRESET_MAP:
+            raise HTTPException(400, "不支持的 Provider")
+        preset = PRESET_MAP[payload.provider]
+        base_url = payload.base_url.strip() or preset["base_url"]
+        if payload.provider not in {"mock"} and not base_url:
+            raise HTTPException(400, "请填写 API Base URL")
+        api_key = "" if payload.clear_api_key else payload.api_key.strip() or row["api_key"]
+        db.execute(
+            """UPDATE models SET name = ?, provider = ?, model = ?, base_url = ?, api_key = ?,
+            input_price = ?, output_price = ?, extra_body = ? WHERE id = ?""",
+            (
+                payload.name.strip(), payload.provider, payload.model.strip(), base_url, api_key,
+                payload.input_price, payload.output_price, to_json(payload.extra_body), model_id,
+            ),
+        )
+        updated = db.get("SELECT * FROM models WHERE id = ?", (model_id,))
+        return public_model(updated, db)
 
     @app.delete("/api/models/{model_id}", status_code=204)
     async def delete_model(model_id: str, request: Request):

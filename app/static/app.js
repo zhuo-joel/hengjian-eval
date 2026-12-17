@@ -9,6 +9,7 @@ const ICONS = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   book: '<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H11v18H6.5A2.5 2.5 0 0 0 4 22zM20 4.5A2.5 2.5 0 0 0 17.5 2H13v18h4.5A2.5 2.5 0 0 1 20 22z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M12 20h9"/><path d="m16.5 3.5 4 4L8 20l-5 1 1-5zM14 6l4 4"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   spark: '<path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7zM19 17l.8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -181,7 +182,7 @@ function renderModels() {
     const key = model.provider === "mock" || model.provider === "ollama" ? '<span class="badge success">无需密钥</span>' : model.has_api_key ? `<span class="badge success">${model.key_source === "environment" ? "环境密钥" : "密钥已配置"}</span>` : '<span class="badge warning">待配置密钥</span>';
     const kvvBadge = model.requires_kvv ? kvvStatusBadge(model.kvv?.status || "not_verified", model.kvv?.verified ? "full" : model.kvv?.latest_run_mode || "") : "";
     const kvvButton = model.requires_kvv ? `<button class="button small" data-action="model-kvv" data-id="${esc(model.id)}">${icon("shield")}${model.kvv?.verified ? "KVV 报告" : "KVV 检测"}</button>` : "";
-    return `<article class="model-card"><div class="model-card-head">${logo(model)}<div class="model-card-title"><h3>${esc(model.name)}</h3><p>${esc(meta.name)}</p></div>${key}${kvvBadge}</div><div class="model-id mono" title="${esc(model.model)}">${esc(model.model)}</div><div class="model-meta"><span title="${esc(model.base_url)}">${esc(model.base_url || "本地确定性模拟")}</span></div><div class="model-card-foot"><span class="subtle">${model.input_price || model.output_price ? `¥${model.input_price} / ¥${model.output_price} 每百万 Token` : "未配置计费单价"}</span><div class="model-card-actions">${kvvButton}<button class="button small" data-action="test-model" data-id="${esc(model.id)}">${icon("play")}测试</button>${model.provider === "mock" ? "" : `<button class="icon-button" data-action="delete-model" data-id="${esc(model.id)}" aria-label="删除模型">${icon("trash")}</button>`}</div></div></article>`;
+    return `<article class="model-card"><div class="model-card-head">${logo(model)}<div class="model-card-title"><h3>${esc(model.name)}</h3><p>${esc(meta.name)}</p></div>${key}${kvvBadge}</div><div class="model-id mono" title="${esc(model.model)}">${esc(model.model)}</div><div class="model-meta"><span title="${esc(model.base_url)}">${esc(model.base_url || "本地确定性模拟")}</span></div><div class="model-card-foot"><span class="subtle">${model.input_price || model.output_price ? `¥${model.input_price} / ¥${model.output_price} 每百万 Token` : "未配置计费单价"}</span><div class="model-card-actions">${kvvButton}<button class="button small" data-action="edit-model" data-id="${esc(model.id)}">${icon("edit")}编辑</button><button class="button small" data-action="test-model" data-id="${esc(model.id)}">${icon("play")}测试</button>${model.provider === "mock" ? "" : `<button class="icon-button" data-action="delete-model" data-id="${esc(model.id)}" aria-label="删除模型">${icon("trash")}</button>`}</div></div></article>`;
   }).join("");
   main.innerHTML = `<div class="page-head"><div><h1>模型接入</h1><p>统一管理国产云模型、本地模型与裁判模型，密钥不会通过读取接口回显。</p></div><div class="page-actions"><button class="button primary" data-action="add-model">${icon("plus")}接入模型</button></div></div><div class="info-box" style="margin-bottom:20px">默认模型 ID 来自厂商公开文档，服务升级后可直接修改。价格单位均为 <strong>人民币 / 百万 Token</strong>，不填则成本显示为 0，实际费用以厂商账单为准。<br><strong>Kimi 强制准入：</strong>候选模型必须通过完整 KVV（含 DeepSWE 外部凭证）才能参与普通评测；修改模型配置或升级 KVV 后需重新检测。</div>${state.models.length ? `<div class="model-grid">${cards}</div>` : emptyState("尚未接入模型", "添加一个 OpenAI 兼容的国产模型或本地模型。", '<button class="button primary" data-action="add-model">接入第一个模型</button>')}`;
 }
@@ -245,20 +246,39 @@ async function loadRun(id, initial = false) {
   } catch (error) { if (initial) main.innerHTML = emptyState("任务加载失败", error.message, '<a class="button" href="#/runs">返回任务列表</a>'); }
 }
 
-function openModelModal() {
+function openModelModal(id = "") {
+  const editing = id ? modelById(id) : null;
   const options = state.providers.map(item => `<option value="${esc(item.id)}" ${item.id === "deepseek" ? "selected" : ""}>${esc(item.name)}</option>`).join("");
-  openModal(`${modalHeader("接入模型", "任何兼容 OpenAI Chat Completions 的服务都可接入")}<form id="model-form"><div class="modal-body"><div class="form-field"><label>模型供应商 <em>*</em></label><select class="select" name="provider" id="model-provider">${options}</select><small id="provider-description"></small></div><div class="form-grid"><div class="form-field"><label>显示名称 <em>*</em></label><input class="input" name="name" required maxlength="100" placeholder="例如：DeepSeek 生产环境"></div><div class="form-field"><label>模型 ID <em>*</em></label><input class="input mono" name="model" required maxlength="200"></div><div class="form-field full"><label>API Base URL</label><input class="input mono" name="base_url"><small>通常填写到 /v1 或厂商指定版本路径，无需重复添加 /chat/completions。</small></div><div class="form-field full"><label>API Key</label><input class="input mono" type="password" name="api_key" autocomplete="new-password" placeholder="留空则读取厂商对应环境变量"><small id="key-hint">密钥只写入本地 data/hengjian.db，列表与详情接口不会返回密钥。</small></div><div class="form-field"><label>输入单价（¥ / 百万 Token）</label><input class="input" type="number" name="input_price" min="0" step="0.0001" value="0"></div><div class="form-field"><label>输出单价（¥ / 百万 Token）</label><input class="input" type="number" name="output_price" min="0" step="0.0001" value="0"></div><div class="form-field full"><label>额外请求参数（JSON，可选）</label><textarea class="textarea code" style="min-height:90px" name="extra_body" spellcheck="false">{}</textarea><small>例如 {"thinking":{"type":"disabled"}}；会合并进 Chat Completions 请求体。</small></div></div></div><div class="modal-foot"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">保存模型</button></div></form>`, "large");
+  openModal(`${modalHeader(editing ? "编辑模型" : "接入模型", editing ? "修改后保存即可生效；Kimi 配置变化会使旧 KVV 准入失效" : "任何兼容 OpenAI Chat Completions 的服务都可接入")}<form id="model-form" data-id="${editing ? esc(editing.id) : ""}"><div class="modal-body"><div class="form-field"><label>模型供应商 <em>*</em></label><select class="select" name="provider" id="model-provider">${options}</select><small id="provider-description"></small></div><div class="form-grid"><div class="form-field"><label>显示名称 <em>*</em></label><input class="input" name="name" required maxlength="100" placeholder="例如：DeepSeek 生产环境"></div><div class="form-field"><label>模型 ID <em>*</em></label><input class="input mono" name="model" required maxlength="200"></div><div class="form-field full"><label>API Base URL</label><input class="input mono" name="base_url"><small>通常填写到 /v1 或厂商指定版本路径，无需重复添加 /chat/completions。</small></div><div class="form-field full"><label>API Key</label><input class="input mono" type="password" name="api_key" autocomplete="new-password" placeholder="留空则读取厂商对应环境变量"><small id="key-hint">密钥只写入本地 data/hengjian.db，列表与详情接口不会返回密钥。</small></div><div class="form-field"><label>输入单价（¥ / 百万 Token）</label><input class="input" type="number" name="input_price" min="0" step="0.0001" value="0"></div><div class="form-field"><label>输出单价（¥ / 百万 Token）</label><input class="input" type="number" name="output_price" min="0" step="0.0001" value="0"></div><div class="form-field full"><label>额外请求参数（JSON，可选）</label><textarea class="textarea code" style="min-height:90px" name="extra_body" spellcheck="false">{}</textarea><small>例如 {"thinking":{"type":"enabled"},"temperature":1}；测试时优先使用此处配置，未设置 temperature 则不强行发送。</small></div></div></div><div class="modal-foot"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">保存模型</button></div></form>`, "large");
   updateProviderFields();
+  if (editing) {
+    const form = document.getElementById("model-form");
+    for (const key of ["provider", "name", "model", "base_url", "input_price", "output_price"]) {
+      form.elements[key].value = editing[key] ?? "";
+    }
+    form.elements.extra_body.value = JSON.stringify(editing.extra_body || {}, null, 2);
+    form.elements.api_key.placeholder = editing.has_api_key ? "留空则保留当前密钥；输入新值则替换" : "留空则读取厂商对应环境变量";
+    updateProviderFields(false);
+    if (editing.key_source === "local") {
+      const clearKey = document.createElement("label");
+      clearKey.className = "check-inline";
+      clearKey.style.marginTop = "10px";
+      clearKey.innerHTML = '<input type="checkbox" name="clear_api_key"> 清除已保存密钥，改用环境变量或服务自身鉴权';
+      form.elements.api_key.closest(".form-field").appendChild(clearKey);
+    }
+  }
 }
 
-function updateProviderFields() {
+function updateProviderFields(resetValues = true) {
   const select = document.getElementById("model-provider");
   if (!select) return;
   const meta = provider(select.value);
   const form = document.getElementById("model-form");
-  form.elements.model.value = meta.default_model || "";
-  form.elements.base_url.value = meta.base_url || "";
-  form.elements.name.value = meta.id === "custom" ? "自定义模型" : `${meta.short_name} · 默认配置`;
+  if (resetValues) {
+    form.elements.model.value = meta.default_model || "";
+    form.elements.base_url.value = meta.base_url || "";
+    form.elements.name.value = meta.id === "custom" ? "自定义模型" : `${meta.short_name} · 默认配置`;
+  }
   document.getElementById("provider-description").textContent = meta.description || "";
   document.getElementById("key-hint").textContent = meta.env_key ? `可留空并设置环境变量 ${meta.env_key}；界面填写的密钥仅保存到本地数据库。` : "此接入方式无需密钥，或使用自定义服务自身鉴权。";
 }
@@ -492,8 +512,10 @@ async function handleSubmit(event) {
       const values = Object.fromEntries(new FormData(form));
       values.input_price = Number(values.input_price || 0); values.output_price = Number(values.output_price || 0);
       try { values.extra_body = JSON.parse(values.extra_body || "{}"); } catch { throw new Error("额外请求参数不是有效 JSON"); }
-      await api("/api/models", { method: "POST", body: values });
-      await refreshCommon(); closeModal(); toast("模型已接入"); renderModels();
+      const modelId = form.dataset.id;
+      if (modelId) values.clear_api_key = Boolean(form.elements.clear_api_key?.checked);
+      await api(modelId ? `/api/models/${encodeURIComponent(modelId)}` : "/api/models", { method: modelId ? "PUT" : "POST", body: values });
+      await refreshCommon(); closeModal(); toast(modelId ? "模型配置已更新" : "模型已接入"); renderModels();
     }
     if (form.id === "test-model-form") {
       const result = await api(`/api/models/${encodeURIComponent(form.dataset.id)}/test`, { method: "POST", body: { prompt: form.elements.prompt.value } });
@@ -566,6 +588,7 @@ document.addEventListener("click", async event => {
   if (action === "retry-route") route();
   if (action === "new-run") openRunModal();
   if (action === "add-model") openModelModal();
+  if (action === "edit-model") openModelModal(target.dataset.id);
   if (action === "test-model") openTestModel(target.dataset.id);
   if (action === "model-kvv") {
     const model = modelById(target.dataset.id);

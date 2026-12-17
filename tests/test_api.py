@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.db import Database
 from app.main import create_app
+from app.providers import ChatResult, build_chat_payload
 
 
 @pytest.fixture()
@@ -37,6 +38,84 @@ def test_model_api_never_returns_api_key(client):
     assert listing.status_code == 200
     assert "test-secret-key" not in listing.text
     assert all("api_key" not in model for model in listing.json()["items"])
+
+
+def test_model_update_preserves_replaces_and_clears_api_key(client):
+    created = client.post("/api/models", json={
+        "name": "待编辑模型", "provider": "custom", "model": "old-model",
+        "base_url": "https://example.com/v1", "api_key": "test-secret-key",
+    })
+    assert created.status_code == 201
+    model_id = created.json()["id"]
+    payload = {
+        "name": "已编辑模型", "provider": "custom", "model": "thinking-model",
+        "base_url": "https://example.com/v2", "api_key": "",
+        "input_price": 1.5, "output_price": 3.5,
+        "extra_body": {"thinking": {"type": "enabled"}, "temperature": 1},
+    }
+    updated = client.put(f"/api/models/{model_id}", json=payload)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["name"] == "已编辑模型"
+    assert updated.json()["model"] == "thinking-model"
+    assert updated.json()["extra_body"]["temperature"] == 1
+    assert updated.json()["key_source"] == "local"
+    assert "test-secret-key" not in updated.text
+    db = client.app.state.db
+    assert db.get("SELECT api_key FROM models WHERE id = ?", (model_id,))["api_key"] == "test-secret-key"
+
+    payload["api_key"] = "replacement-secret-key"
+    replaced = client.put(f"/api/models/{model_id}", json=payload)
+    assert replaced.status_code == 200
+    assert "replacement-secret-key" not in replaced.text
+    assert db.get("SELECT api_key FROM models WHERE id = ?", (model_id,))["api_key"] == "replacement-secret-key"
+
+    payload["api_key"] = ""
+    payload["clear_api_key"] = True
+    cleared = client.put(f"/api/models/{model_id}", json=payload)
+    assert cleared.status_code == 200
+    assert cleared.json()["has_api_key"] is False
+    assert db.get("SELECT api_key FROM models WHERE id = ?", (model_id,))["api_key"] == ""
+
+
+def test_chat_payload_respects_thinking_model_parameters():
+    messages = [{"role": "user", "content": "你好"}]
+    config = {
+        "model": "thinking-model",
+        "extra_body": {"thinking": {"type": "enabled"}, "temperature": 1},
+    }
+    payload = build_chat_payload(config, messages, max_tokens=512)
+    assert payload["temperature"] == 1
+    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["max_tokens"] == 512
+
+    defaults = build_chat_payload({"model": "ordinary-model"}, messages)
+    assert "temperature" not in defaults
+    assert "max_tokens" not in defaults
+
+    explicit = build_chat_payload(config, messages, temperature=0.2, max_tokens=128)
+    assert explicit["temperature"] == 0.2
+    assert explicit["max_tokens"] == 128
+
+
+def test_model_test_does_not_force_temperature(client, monkeypatch):
+    captured = {}
+
+    async def fake_chat(config, messages, temperature=None, max_tokens=None):
+        captured.update(config=config, temperature=temperature, max_tokens=max_tokens)
+        return ChatResult("测试成功", 3, 2, 10)
+
+    monkeypatch.setattr("app.main.chat_completion", fake_chat)
+    created = client.post("/api/models", json={
+        "name": "思考模型", "provider": "custom", "model": "thinking-model",
+        "base_url": "https://example.com/v1",
+        "extra_body": {"thinking": {"type": "enabled"}, "temperature": 1},
+    })
+    response = client.post(f"/api/models/{created.json()['id']}/test", json={"prompt": "你好"})
+    assert response.status_code == 200, response.text
+    assert response.json()["content"] == "测试成功"
+    assert captured["temperature"] is None
+    assert captured["max_tokens"] == 512
+    assert captured["config"]["extra_body"]["temperature"] == 1
 
 
 def test_dataset_create_detail_and_jsonl_import(client):

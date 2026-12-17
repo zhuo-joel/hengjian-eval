@@ -41,6 +41,10 @@ class ModelCreate(BaseModel):
     extra_body: dict[str, Any] = Field(default_factory=dict)
 
 
+class ModelUpdate(ModelCreate):
+    clear_api_key: bool = False
+
+
 class ModelTestRequest(BaseModel):
     prompt: str = Field(default="请用一句话介绍你自己。", min_length=1, max_length=10_000)
 

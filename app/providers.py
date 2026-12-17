@@ -160,11 +160,31 @@ async def _mock_chat(config: dict[str, Any], messages: list[dict[str, str]]) -> 
     )
 
 
+def build_chat_payload(
+    config: dict[str, Any],
+    messages: list[dict[str, str]],
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+) -> dict[str, Any]:
+    """合并模型级参数；只有调用方显式给值时才覆盖 extra_body。"""
+    payload = {
+        **(config.get("extra_body") or {}),
+        "model": config["model"],
+        "messages": messages,
+        "stream": False,
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    return payload
+
+
 async def chat_completion(
     config: dict[str, Any],
     messages: list[dict[str, str]],
-    temperature: float = 0.2,
-    max_tokens: int = 1024,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
 ) -> ChatResult:
     provider = config["provider"]
     if provider == "mock":
@@ -179,15 +199,7 @@ async def chat_completion(
         raise ProviderError(f"未配置 API Key（可使用环境变量 {preset['env_key']}）")
 
     url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
-    extra_body = config.get("extra_body") or {}
-    payload = {
-        **extra_body,
-        "model": config["model"],
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": False,
-    }
+    payload = build_chat_payload(config, messages, temperature, max_tokens)
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
