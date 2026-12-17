@@ -1,8 +1,10 @@
 import asyncio
 import json
+import logging
 import os
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -476,8 +478,9 @@ def test_kvv_existing_environment_skips_uv_sync(tmp_path, monkeypatch):
     asyncio.run(kvv.ensure_dependencies("kvv_ready", {"PYTHONPATH": "existing"}, []))
 
     assert len(calls) == 1
-    assert calls[0]["args"] == [str(python), "-c", kvv.KVV_IMPORT_CHECK]
-    assert calls[0]["env"]["PYTHONPATH"] == os.pathsep.join([str(repository), "existing"])
+    assert calls[0]["args"] == [str(python), "-m", "app.kvv_bootstrap", "--check"]
+    app_root = Path(kvv.__file__).resolve().parent.parent
+    assert calls[0]["env"]["PYTHONPATH"] == os.pathsep.join([str(repository), str(app_root), "existing"])
     assert calls[0]["env"]["UV_NO_SYNC"] == "1"
     assert calls[0]["timeout"] == 12.0
     assert (data_dir / f"install-{commit[:12]}.json").exists()
@@ -506,7 +509,7 @@ def test_kvv_install_is_inexact_and_rechecks_imports(tmp_path, monkeypatch):
 
     assert calls[0] == ["/test/uv", "sync", "--inexact"]
     assert calls[1] == ["/test/uv", "pip", "install", "-e", "."]
-    assert calls[2] == [str(python), "-c", kvv.KVV_IMPORT_CHECK]
+    assert calls[2] == [str(python), "-m", "app.kvv_bootstrap", "--check"]
 
 
 def test_kvv_stage_commands_disable_uv_auto_sync(tmp_path, monkeypatch):
@@ -520,13 +523,14 @@ def test_kvv_stage_commands_disable_uv_auto_sync(tmp_path, monkeypatch):
     }
     for stage_key, executable in (
         ("verify_parameters", "pytest"),
-        ("beam_generate", "python"),
-        ("beam_judge", "python"),
-        ("ocrbench_max", "python"),
+        ("beam_generate", "beam_generate.py"),
+        ("beam_judge", "beam_judge.py"),
+        ("ocrbench_max", "eval.py"),
     ):
         stage = {"stage_key": stage_key, "log_path": str(tmp_path / stage_key / "stage.log")}
         args, _ = kvv.command_for_stage(row, stage, {})
-        assert args[:4] == ["/test/uv", "run", "--no-sync", executable]
+        assert args[:6] == ["/test/uv", "run", "--no-sync", "python", "-m", "app.kvv_bootstrap"]
+        assert args[6] == executable
 
 
 def test_late_failure_does_not_overwrite_cancelled_run(client):
@@ -545,3 +549,20 @@ def test_late_failure_does_not_overwrite_cancelled_run(client):
     assert row["status"] == "cancelled"
     assert row["current_stage"] == "已取消"
     assert row["error"] == "用户取消检测"
+
+
+def test_kvv_bootstrap_preconfigures_retry_logger(tmp_path, monkeypatch):
+    from app import kvv_bootstrap
+
+    logger = logging.Logger("kimi_retry_test")
+    monkeypatch.setattr(kvv_bootstrap.logging, "getLogger", lambda name=None: logger)
+    monkeypatch.setenv("KVV_RETRY_LOG_DIR", str(tmp_path))
+
+    kvv_bootstrap.configure_kimi_retry_logger()
+    kvv_bootstrap.configure_kimi_retry_logger()
+
+    assert len(logger.handlers) == 1
+    handler = logger.handlers[0]
+    assert isinstance(handler, logging.FileHandler)
+    assert Path(handler.baseFilename) == tmp_path / "kimi_retry.log"
+    handler.close()

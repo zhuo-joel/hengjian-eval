@@ -641,12 +641,6 @@ async def run_command(
             ACTIVE_PROCESSES.pop(run_id, None)
 
 
-KVV_IMPORT_CHECK = (
-    "import inspect_ai, inspect_evals, kimi_model, openai, transformers, "
-    "pytest, xdist, pytest_rerunfailures"
-)
-
-
 def kvv_python_path() -> Path:
     posix = KVV_REPOSITORY / ".venv" / "bin" / "python"
     return posix if posix.exists() else KVV_REPOSITORY / ".venv" / "Scripts" / "python.exe"
@@ -654,9 +648,11 @@ def kvv_python_path() -> Path:
 
 def kvv_runtime_env(env: dict[str, str]) -> dict[str, str]:
     result = env.copy()
-    source_path = str(KVV_REPOSITORY)
+    source_paths = [str(KVV_REPOSITORY), str(Path(__file__).resolve().parent.parent)]
     existing = result.get("PYTHONPATH", "").strip()
-    result["PYTHONPATH"] = os.pathsep.join([source_path, existing] if existing else [source_path])
+    if existing:
+        source_paths.append(existing)
+    result["PYTHONPATH"] = os.pathsep.join(source_paths)
     # uv run 默认会再次同步整个项目；阶段执行必须复用刚验收的环境。
     result["UV_NO_SYNC"] = "1"
     return result
@@ -673,7 +669,7 @@ async def kvv_environment_ready(
         return False
     code = await run_command(
         run_id,
-        [str(python), "-c", KVV_IMPORT_CHECK],
+        [str(python), "-m", "app.kvv_bootstrap", "--check"],
         KVV_REPOSITORY,
         kvv_runtime_env(env),
         setup_log,
@@ -741,7 +737,7 @@ def command_for_stage(
             "verify_prompt_tokens": "tests/prompt_tokens",
             "verify_k3_features": "tests/k3_features",
         }[key]
-        args = [uv, "run", "--no-sync", "pytest", "-ra", "-v"]
+        args = [uv, "run", "--no-sync", "python", "-m", "app.kvv_bootstrap", "pytest", "-ra", "-v"]
         if key == "verify_tool_call_json_schema":
             args += ["-n", "4"]
         if key == "verify_k3_features":
@@ -763,14 +759,14 @@ def command_for_stage(
 
     if key == "beam_generate":
         args = [
-            uv, "run", "--no-sync", "python", "beam_generate.py",
+            uv, "run", "--no-sync", "python", "-m", "app.kvv_bootstrap", "beam_generate.py",
             "--model", model_name, "--base-url", base_url,
             "--concurrency", "8", "--output", str(stage_dir / "answers.jsonl"), "--plain-text",
         ]
         return args, KVV_REPOSITORY / "beam"
     if key == "beam_judge":
         args = [
-            uv, "run", "--no-sync", "python", "beam_judge.py",
+            uv, "run", "--no-sync", "python", "-m", "app.kvv_bootstrap", "beam_judge.py",
             "--answers", str(Path(stage["log_path"]).parent / "beam_generate" / "answers.jsonl"),
             "--judge-model", judge.get("model") or "",
             "--judge-base-url", judge.get("base_url") or "",
@@ -800,7 +796,7 @@ def command_for_stage(
     benchmark, mode, max_tokens, temperature = benchmark_specs[key]
     token_flag = "--max-tokens" if row["token_param"] == "max_tokens" else "--max-completion-tokens"
     args = [
-        uv, "run", "--no-sync", "python", "eval.py", benchmark,
+        uv, "run", "--no-sync", "python", "-m", "app.kvv_bootstrap", "eval.py", benchmark,
         "--model", f"kimi/{model_name}", token_flag, str(max_tokens),
         "--think-mode", row["think_mode"], "--stream",
         "--max-connections", str(KVV_MAX_CONNECTIONS),
@@ -995,6 +991,7 @@ async def execute_kvv_run(db: Database, run_id: str) -> None:
         "JUDGE_API_KEY": judge_key,
         "JUDGE_BASE_URL": judge_snapshot.get("base_url") or "",
         "HF_HOME": str(KVV_DATA_DIR / "hf-cache"),
+        "KVV_RETRY_LOG_DIR": str(KVV_DATA_DIR / run_id),
     })
     env = kvv_runtime_env(env)
     active_stage_id: str | None = None
