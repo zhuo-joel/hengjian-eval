@@ -197,11 +197,12 @@ tbody tr.clickable:hover { background: #fafaff; }
 .modal { width: min(620px,100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; border-radius: 17px; background: var(--surface); box-shadow: 0 24px 80px rgba(15,23,42,.25); animation: slideUp .18s ease; }
 .modal.large { width: min(850px,100%); }
 .modal.xlarge { width: min(1060px,100%); }
-.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; padding: 21px 24px; border-bottom: 1px solid var(--line); }
+.modal > form { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.modal-head { flex-shrink: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; padding: 21px 24px; border-bottom: 1px solid var(--line); }
 .modal-head h2 { margin: 0 0 5px; font-size: 18px; }
 .modal-head p { margin: 0; color: var(--muted); font-size: 12px; }
-.modal-body { padding: 22px 24px; overflow-y: auto; }
-.modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 15px 24px; border-top: 1px solid var(--line); background: #fafbfc; }
+.modal-body { min-height: 0; padding: 22px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.modal-foot { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 15px 24px; border-top: 1px solid var(--line); background: #fafbfc; }
 .modal-foot .foot-note { margin-right: auto; color: var(--muted); font-size: 11px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .form-field { display: grid; gap: 7px; margin-bottom: 16px; }
