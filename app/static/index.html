@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="衡鉴：面向国产大模型的自托管评测与对比工作台">
+  <title>衡鉴 · 国产大模型评测平台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%235b5bd6'/%3E%3Cpath d='M18 20h28M32 20v28M22 28l-8 12h16zm20 0-8 12h16z' stroke='white' stroke-width='4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#/dashboard" aria-label="衡鉴首页">
+        <span class="brand-mark"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M11 11h18M20 11v20M14 16l-6 10h12zm12 0-6 10h12z"/></svg></span>
+        <span><strong>衡鉴</strong><small>HENGJIAN EVAL</small></span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#/dashboard" data-nav="dashboard"><span data-icon="grid"></span>评测总览</a>
+        <a href="#/runs" data-nav="runs"><span data-icon="experiment"></span>评测任务</a>
+        <a href="#/datasets" data-nav="datasets"><span data-icon="dataset"></span>数据集</a>
+        <a href="#/models" data-nav="models"><span data-icon="model"></span>模型接入</a>
+        <a href="#/kvv" data-nav="kvv"><span data-icon="shield"></span>KVV 准入检测</a>
+      </nav>
+      <div class="sidebar-note">
+        <div class="note-icon" data-icon="shield"></div>
+        <strong>本地自托管</strong>
+        <p>数据与密钥仅保存在当前服务，API 不回显完整密钥。</p>
+      </div>
+      <div class="sidebar-footer"><span class="status-dot"></span>服务运行中 <span>v0.3.0</span></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <button class="icon-button mobile-menu" data-action="toggle-menu" aria-label="打开导航"><span data-icon="menu"></span></button>
+        <div class="breadcrumb"><span>衡鉴工作台</span><b>/</b><strong id="breadcrumb-current">评测总览</strong></div>
+        <div class="topbar-actions">
+          <a class="docs-link" href="/docs" target="_blank" rel="noopener"><span data-icon="book"></span>API 文档</a>
+          <button class="button primary" data-action="new-run"><span data-icon="plus"></span>新建评测</button>
+        </div>
+      </header>
+      <main class="main" id="main"><div class="page-loading"><span class="spinner"></span>正在加载工作台…</div></main>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <div class="toast-root" id="toast-root" aria-live="polite"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

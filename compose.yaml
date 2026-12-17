@@ -1,0 +1,31 @@
+services:
+  hengjian:
+    build:
+      context: .
+      args:
+        KVV_CHECKOUT_COMMIT: ${KVV_CHECKOUT_COMMIT:-28399351e21dfb5ed94d509c7fb1874b1fea7d20}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data
+      - kvv-venv:/app/third_party/Kimi-Vendor-Verifier/.venv
+      - kvv-uv-cache:/root/.cache/uv
+    environment:
+      HENGJIAN_SEED_DEMO: "true"
+      HENGJIAN_PROVIDER_TIMEOUT: "120"
+      KVV_STAGE_TIMEOUT: "86400"
+      KVV_MAX_CONNECTIONS: "50"
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+      MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+      ARK_API_KEY: ${ARK_API_KEY:-}
+      QIANFAN_API_KEY: ${QIANFAN_API_KEY:-}
+      HUNYUAN_API_KEY: ${HUNYUAN_API_KEY:-}
+      SPARK_API_PASSWORD: ${SPARK_API_PASSWORD:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+    restart: unless-stopped
+
+volumes:
+  kvv-venv:
+  kvv-uv-cache:
