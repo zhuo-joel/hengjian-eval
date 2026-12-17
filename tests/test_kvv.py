@@ -1,4 +1,6 @@
+import asyncio
 import json
+import os
 import time
 import zipfile
 
@@ -449,3 +451,97 @@ def test_beam_artifact_validation_and_redaction(tmp_path, monkeypatch):
     assert details["expected"] == 700
     assert details["judge_errors"] == 0
     assert kvv.redact("Bearer secret-value", ["secret-value"]) == "Bearer [REDACTED]"
+
+
+def test_kvv_existing_environment_skips_uv_sync(tmp_path, monkeypatch):
+    repository = tmp_path / "kvv-source"
+    python = repository / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("test interpreter", encoding="utf-8")
+    data_dir = tmp_path / "kvv-data"
+    commit = "a" * 40
+    monkeypatch.setattr(kvv, "KVV_REPOSITORY", repository)
+    monkeypatch.setattr(kvv, "KVV_DATA_DIR", data_dir)
+    monkeypatch.setattr(kvv, "KVV_SETUP_TIMEOUT_SECONDS", 12.0)
+    monkeypatch.setattr(kvv, "validate_kvv_data", lambda: None)
+    monkeypatch.setattr(kvv, "repository_commit", lambda: commit)
+    monkeypatch.setattr(kvv.shutil, "which", lambda name: "/test/uv")
+    calls = []
+
+    async def fake_run(run_id, args, cwd, env, log_path, secrets, timeout_seconds=None):
+        calls.append({"args": args, "env": env, "timeout": timeout_seconds})
+        return 0
+
+    monkeypatch.setattr(kvv, "run_command", fake_run)
+    asyncio.run(kvv.ensure_dependencies("kvv_ready", {"PYTHONPATH": "existing"}, []))
+
+    assert len(calls) == 1
+    assert calls[0]["args"] == [str(python), "-c", kvv.KVV_IMPORT_CHECK]
+    assert calls[0]["env"]["PYTHONPATH"] == os.pathsep.join([str(repository), "existing"])
+    assert calls[0]["env"]["UV_NO_SYNC"] == "1"
+    assert calls[0]["timeout"] == 12.0
+    assert (data_dir / f"install-{commit[:12]}.json").exists()
+
+
+def test_kvv_install_is_inexact_and_rechecks_imports(tmp_path, monkeypatch):
+    repository = tmp_path / "kvv-source"
+    python = repository / ".venv" / "bin" / "python"
+    data_dir = tmp_path / "kvv-data"
+    monkeypatch.setattr(kvv, "KVV_REPOSITORY", repository)
+    monkeypatch.setattr(kvv, "KVV_DATA_DIR", data_dir)
+    monkeypatch.setattr(kvv, "validate_kvv_data", lambda: None)
+    monkeypatch.setattr(kvv, "repository_commit", lambda: "b" * 40)
+    monkeypatch.setattr(kvv.shutil, "which", lambda name: "/test/uv")
+    calls = []
+
+    async def fake_run(run_id, args, cwd, env, log_path, secrets, timeout_seconds=None):
+        calls.append(args)
+        if args == ["/test/uv", "sync", "--inexact"]:
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.write_text("test interpreter", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(kvv, "run_command", fake_run)
+    asyncio.run(kvv.ensure_dependencies("kvv_install", {}, []))
+
+    assert calls[0] == ["/test/uv", "sync", "--inexact"]
+    assert calls[1] == ["/test/uv", "pip", "install", "-e", "."]
+    assert calls[2] == [str(python), "-c", kvv.KVV_IMPORT_CHECK]
+
+
+def test_kvv_stage_commands_disable_uv_auto_sync(tmp_path, monkeypatch):
+    repository = tmp_path / "kvv-source"
+    monkeypatch.setattr(kvv, "KVV_REPOSITORY", repository)
+    monkeypatch.setattr(kvv.shutil, "which", lambda name: "/test/uv")
+    row = {
+        "model_snapshot": to_json({"base_url": "https://example.com/v1", "model": "kimi-test"}),
+        "judge_snapshot": to_json({"base_url": "https://example.com/v1", "model": "kimi-judge"}),
+        "think_mode": "kimi", "token_param": "max_tokens", "profile": "k3_1",
+    }
+    for stage_key, executable in (
+        ("verify_parameters", "pytest"),
+        ("beam_generate", "python"),
+        ("beam_judge", "python"),
+        ("ocrbench_max", "python"),
+    ):
+        stage = {"stage_key": stage_key, "log_path": str(tmp_path / stage_key / "stage.log")}
+        args, _ = kvv.command_for_stage(row, stage, {})
+        assert args[:4] == ["/test/uv", "run", "--no-sync", executable]
+
+
+def test_late_failure_does_not_overwrite_cancelled_run(client):
+    model = create_kimi(client)
+    created = start_kvv(client, model["id"], mode="quick")
+    wait_for_kvv(client, created["id"], "passed")
+    db = client.app.state.db
+    db.execute(
+        """UPDATE kvv_runs SET status = 'cancelled', cancel_requested = 1,
+        current_stage = '已取消', error = '用户取消检测' WHERE id = ?""",
+        (created["id"],),
+    )
+
+    kvv.mark_run_failed(db, created["id"], "迟到的依赖进程错误")
+    row = kvv.get_kvv_run(db, created["id"])
+    assert row["status"] == "cancelled"
+    assert row["current_stage"] == "已取消"
+    assert row["error"] == "用户取消检测"

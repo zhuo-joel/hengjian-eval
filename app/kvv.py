@@ -15,6 +15,7 @@ from .config import (
     KVV_DATA_DIR,
     KVV_MAX_CONNECTIONS,
     KVV_REPOSITORY,
+    KVV_SETUP_TIMEOUT_SECONDS,
     KVV_STAGE_TIMEOUT_SECONDS,
 )
 from .db import Database, from_json, new_id, to_json, utcnow
@@ -601,7 +602,9 @@ async def run_command(
     env: dict[str, str],
     log_path: Path,
     secrets: list[str],
+    timeout_seconds: float | None = None,
 ) -> int:
+    timeout = KVV_STAGE_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"\n$ {shlex.join(args)}\n")
@@ -625,12 +628,12 @@ async def run_command(
                 log.flush()
 
         try:
-            await asyncio.wait_for(pump(), timeout=KVV_STAGE_TIMEOUT_SECONDS)
+            await asyncio.wait_for(pump(), timeout=timeout)
             return await process.wait()
         except TimeoutError:
-            log.write(f"\n[衡鉴] 阶段超过 {KVV_STAGE_TIMEOUT_SECONDS} 秒，已终止。\n")
+            log.write(f"\n[衡鉴] 命令超过 {timeout} 秒，已终止。\n")
             await terminate_process(process)
-            raise KvvError("阶段执行超时") from None
+            raise KvvError("命令执行超时") from None
         except asyncio.CancelledError:
             await terminate_process(process)
             raise
@@ -638,27 +641,81 @@ async def run_command(
             ACTIVE_PROCESSES.pop(run_id, None)
 
 
+KVV_IMPORT_CHECK = (
+    "import inspect_ai, inspect_evals, kimi_model, openai, transformers, "
+    "pytest, xdist, pytest_rerunfailures"
+)
+
+
+def kvv_python_path() -> Path:
+    posix = KVV_REPOSITORY / ".venv" / "bin" / "python"
+    return posix if posix.exists() else KVV_REPOSITORY / ".venv" / "Scripts" / "python.exe"
+
+
+def kvv_runtime_env(env: dict[str, str]) -> dict[str, str]:
+    result = env.copy()
+    source_path = str(KVV_REPOSITORY)
+    existing = result.get("PYTHONPATH", "").strip()
+    result["PYTHONPATH"] = os.pathsep.join([source_path, existing] if existing else [source_path])
+    # uv run 默认会再次同步整个项目；阶段执行必须复用刚验收的环境。
+    result["UV_NO_SYNC"] = "1"
+    return result
+
+
+async def kvv_environment_ready(
+    run_id: str,
+    env: dict[str, str],
+    secrets: list[str],
+    setup_log: Path,
+) -> bool:
+    python = kvv_python_path()
+    if not python.exists():
+        return False
+    code = await run_command(
+        run_id,
+        [str(python), "-c", KVV_IMPORT_CHECK],
+        KVV_REPOSITORY,
+        kvv_runtime_env(env),
+        setup_log,
+        secrets,
+        timeout_seconds=KVV_SETUP_TIMEOUT_SECONDS,
+    )
+    return code == 0
+
+
 async def ensure_dependencies(run_id: str, env: dict[str, str], secrets: list[str]) -> None:
     validate_kvv_data()
     if not shutil.which("uv"):
         raise KvvError("未找到 uv。请先安装 uv，再发起 KVV 检测")
-    python_ready = (KVV_REPOSITORY / ".venv" / "bin" / "python").exists() or (
-        KVV_REPOSITORY / ".venv" / "Scripts" / "python.exe"
-    ).exists()
     marker = KVV_DATA_DIR / f"install-{repository_commit()[:12]}.json"
-    if marker.exists() and python_ready:
-        return
-    async with SETUP_LOCK:
-        if marker.exists() and python_ready:
-            return
-        uv = shutil.which("uv") or "uv"
-        setup_log = KVV_DATA_DIR / run_id / "setup.log"
-        for args in ([uv, "sync"], [uv, "pip", "install", "-e", "."]):
-            code = await run_command(run_id, args, KVV_REPOSITORY, env.copy(), setup_log, secrets)
-            if code != 0:
-                raise KvvError(f"KVV 依赖安装失败（exit {code}），请查看 setup.log")
+    setup_log = KVV_DATA_DIR / run_id / "setup.log"
+
+    async def ready() -> bool:
+        return await kvv_environment_ready(run_id, env, secrets, setup_log)
+
+    def mark_ready() -> None:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(to_json({"commit": repository_commit(), "installed_at": utcnow()}), encoding="utf-8")
+
+    # 不以标记文件代替真实环境验收；已有的手工/离线安装也可直接复用。
+    if await ready():
+        mark_ready()
+        return
+    async with SETUP_LOCK:
+        if await ready():
+            mark_ready()
+            return
+        uv = shutil.which("uv") or "uv"
+        for args in ([uv, "sync", "--inexact"], [uv, "pip", "install", "-e", "."]):
+            code = await run_command(
+                run_id, args, KVV_REPOSITORY, env.copy(), setup_log, secrets,
+                timeout_seconds=KVV_SETUP_TIMEOUT_SECONDS,
+            )
+            if code != 0:
+                raise KvvError(f"KVV 依赖安装失败（exit {code}），请查看 setup.log")
+        if not await ready():
+            raise KvvError("KVV 安装后仍无法导入核心模块，请查看 setup.log")
+        mark_ready()
 
 
 def command_for_stage(
@@ -684,7 +741,7 @@ def command_for_stage(
             "verify_prompt_tokens": "tests/prompt_tokens",
             "verify_k3_features": "tests/k3_features",
         }[key]
-        args = [uv, "run", "pytest", "-ra", "-v"]
+        args = [uv, "run", "--no-sync", "pytest", "-ra", "-v"]
         if key == "verify_tool_call_json_schema":
             args += ["-n", "4"]
         if key == "verify_k3_features":
@@ -706,14 +763,14 @@ def command_for_stage(
 
     if key == "beam_generate":
         args = [
-            uv, "run", "python", "beam_generate.py",
+            uv, "run", "--no-sync", "python", "beam_generate.py",
             "--model", model_name, "--base-url", base_url,
             "--concurrency", "8", "--output", str(stage_dir / "answers.jsonl"), "--plain-text",
         ]
         return args, KVV_REPOSITORY / "beam"
     if key == "beam_judge":
         args = [
-            uv, "run", "python", "beam_judge.py",
+            uv, "run", "--no-sync", "python", "beam_judge.py",
             "--answers", str(Path(stage["log_path"]).parent / "beam_generate" / "answers.jsonl"),
             "--judge-model", judge.get("model") or "",
             "--judge-base-url", judge.get("base_url") or "",
@@ -743,7 +800,7 @@ def command_for_stage(
     benchmark, mode, max_tokens, temperature = benchmark_specs[key]
     token_flag = "--max-tokens" if row["token_param"] == "max_tokens" else "--max-completion-tokens"
     args = [
-        uv, "run", "python", "eval.py", benchmark,
+        uv, "run", "--no-sync", "python", "eval.py", benchmark,
         "--model", f"kimi/{model_name}", token_flag, str(max_tokens),
         "--think-mode", row["think_mode"], "--stream",
         "--max-connections", str(KVV_MAX_CONNECTIONS),
@@ -885,6 +942,9 @@ def latest_inspect_score(stage_dir: Path, before: set[Path]) -> tuple[float, dic
 
 
 def mark_run_failed(db: Database, run_id: str, message: str, stage_id: str | None = None) -> None:
+    current = get_kvv_run(db, run_id)
+    if current and (current["status"] == "cancelled" or current["cancel_requested"]):
+        return
     now = utcnow()
     if stage_id:
         db.execute(
@@ -936,6 +996,7 @@ async def execute_kvv_run(db: Database, run_id: str) -> None:
         "JUDGE_BASE_URL": judge_snapshot.get("base_url") or "",
         "HF_HOME": str(KVV_DATA_DIR / "hf-cache"),
     })
+    env = kvv_runtime_env(env)
     active_stage_id: str | None = None
     try:
         db.execute("UPDATE kvv_runs SET current_stage = '准备官方 KVV 环境', updated_at = ? WHERE id = ?", (utcnow(), run_id))
