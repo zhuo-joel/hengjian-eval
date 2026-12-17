@@ -114,6 +114,7 @@ tbody tr.clickable { cursor: pointer; }
 tbody tr.clickable:hover { background: #fafaff; }
 .cell-title { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
 .cell-sub { display: block; max-width: 450px; margin-top: 4px; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-sub.error-text { color: var(--danger); white-space: normal; }
 .mono { font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; }
 .muted { color: var(--muted); }
 .subtle { color: var(--subtle); }

@@ -131,6 +131,41 @@ def wait_for_kvv(client, run_id, expected):
     raise AssertionError(payload)
 
 
+def reset_for_real_executor(db, run_id):
+    """将模拟任务重置为待执行状态，随后用真实执行器配合模拟命令验收。"""
+    db.execute(
+        """UPDATE kvv_runs SET status = 'pending', current_stage = '', error = '',
+        cancel_requested = 0, started_at = NULL, completed_at = NULL WHERE id = ?""",
+        (run_id,),
+    )
+    db.execute(
+        """UPDATE kvv_stages SET status = 'pending', score = NULL, command = '',
+        artifacts = '{}', details = '{}', error = '', started_at = NULL, completed_at = NULL
+        WHERE run_id = ?""",
+        (run_id,),
+    )
+
+
+def stub_stage_commands(monkeypatch, tmp_path, exit_codes=None):
+    calls = []
+    exit_codes = exit_codes or {}
+
+    async def fake_ensure(run_id, env, secrets):
+        return None
+
+    async def fake_run(run_id, args, cwd, env, log_path, secrets, timeout_seconds=None):
+        calls.append(args[0])
+        return exit_codes.get(args[0], 0)
+
+    monkeypatch.setattr(kvv, "ensure_dependencies", fake_ensure)
+    monkeypatch.setattr(
+        kvv, "command_for_stage",
+        lambda row, stage, env: ([stage["stage_key"]], tmp_path),
+    )
+    monkeypatch.setattr(kvv, "run_command", fake_run)
+    return calls
+
+
 def test_kimi_detection_and_normal_evaluation_gate(client):
     model = create_kimi(client)
     listing = client.get("/api/models")
@@ -379,6 +414,105 @@ def test_retry_reuses_passed_stages(client):
     waiting = wait_for_kvv(client, created["id"], "waiting_external")
     assert waiting["passed_stages"] == 16
     assert next(stage for stage in waiting["stages"] if stage["stage_key"] == "ocrbench_low")["status"] == "passed"
+
+
+def test_failed_stage_is_marked_and_remaining_stages_run(client, monkeypatch, tmp_path):
+    model = create_kimi(client)
+    created = start_kvv(client, model["id"], mode="quick")
+    wait_for_kvv(client, created["id"], "passed")
+    db = client.app.state.db
+    reset_for_real_executor(db, created["id"])
+    calls = stub_stage_commands(
+        monkeypatch, tmp_path, {"verify_parameters": 1},
+    )
+
+    asyncio.run(kvv.execute_kvv_run(db, created["id"]))
+
+    result = kvv.serialize_kvv_run(db, kvv.get_kvv_run(db, created["id"]))
+    assert calls == [stage["stage_key"] for stage in created["stages"]]
+    assert result["status"] == "failed"
+    assert result["passed_stages"] == 4
+    assert result["failed_stages"] == 1
+    assert result["completed_stages"] == 5
+    assert result["progress"] == 100
+    assert "1 个阶段未通过" in result["current_stage"]
+    assert "API 参数约束预检" in result["error"]
+    assert "exit 1" in result["error"]
+    assert result["stages"][0]["status"] == "failed"
+    assert all(stage["status"] == "passed" for stage in result["stages"][1:])
+    assert all(stage["completed_at"] for stage in result["stages"])
+
+
+def test_threshold_failure_does_not_stop_remaining_stages(client, monkeypatch, tmp_path):
+    model = create_kimi(client)
+    stage_ids = ["ocrbench_max", "mmmu_max"]
+    created = start_kvv(client, model["id"], mode="custom", stage_ids=stage_ids)
+    wait_for_kvv(client, created["id"], "passed")
+    db = client.app.state.db
+    reset_for_real_executor(db, created["id"])
+    calls = stub_stage_commands(monkeypatch, tmp_path)
+    scores = iter([0.5, 0.9])
+    monkeypatch.setattr(
+        kvv, "latest_inspect_score",
+        lambda stage_dir, before: (next(scores), {}, {}),
+    )
+
+    asyncio.run(kvv.execute_kvv_run(db, created["id"]))
+
+    result = kvv.serialize_kvv_run(db, kvv.get_kvv_run(db, created["id"]))
+    assert calls == stage_ids
+    assert result["status"] == "failed"
+    assert result["passed_stages"] == 1
+    assert result["failed_stages"] == 1
+    assert result["completed_stages"] == 2
+    assert result["progress"] == 100
+    assert result["stages"][0]["status"] == "failed"
+    assert "得分 0.5" in result["stages"][0]["error"]
+    assert result["stages"][1]["status"] == "passed"
+    assert result["stages"][1]["score"] == 0.9
+
+
+def test_local_failure_still_reaches_external_and_preserves_summary(client, monkeypatch, tmp_path):
+    model = create_kimi(client)
+    created = start_kvv(client, model["id"])
+    wait_for_kvv(client, created["id"], "waiting_external")
+    db = client.app.state.db
+    reset_for_real_executor(db, created["id"])
+    calls = stub_stage_commands(
+        monkeypatch, tmp_path, {"verify_parameters": 1},
+    )
+    monkeypatch.setattr(
+        kvv, "analyze_beam",
+        lambda run_id, with_scores: (0.5 if with_scores else None, {}, {}),
+    )
+    monkeypatch.setattr(
+        kvv, "latest_inspect_score",
+        lambda stage_dir, before: (0.99, {}, {}),
+    )
+
+    asyncio.run(kvv.execute_kvv_run(db, created["id"]))
+
+    waiting = kvv.serialize_kvv_run(db, kvv.get_kvv_run(db, created["id"]))
+    assert len(calls) == 16
+    assert waiting["status"] == "waiting_external"
+    assert waiting["passed_stages"] == 15
+    assert waiting["failed_stages"] == 1
+    assert waiting["completed_stages"] == 16
+    assert waiting["stages"][-1]["status"] == "waiting_external"
+    assert "API 参数约束预检" in waiting["error"]
+
+    submitted = client.post(f"/api/kvv/runs/{created['id']}/deepswe", json={
+        "score": 0.8, "report_url": "https://example.com/pier/report-after-local-failure",
+    })
+    assert submitted.status_code == 200, submitted.text
+    result = submitted.json()
+    assert result["status"] == "failed"
+    assert result["stages"][-1]["status"] == "passed"
+    assert result["failed_stages"] == 1
+    assert result["completed_stages"] == 17
+    assert result["progress"] == 100
+    assert "API 参数约束预检" in result["error"]
+    assert "1 个阶段未通过" in result["current_stage"]
 
 
 def test_inspect_eval_score_parser(tmp_path):

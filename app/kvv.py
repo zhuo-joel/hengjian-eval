@@ -361,6 +361,8 @@ def get_kvv_run(db: Database, run_id: str) -> dict[str, Any] | None:
 def serialize_kvv_run(db: Database, row: dict[str, Any]) -> dict[str, Any]:
     stages = db.query("SELECT * FROM kvv_stages WHERE run_id = ? ORDER BY position", (row["id"],))
     passed = sum(stage["status"] == "passed" for stage in stages)
+    failed = sum(stage["status"] == "failed" for stage in stages)
+    completed = passed + failed
     total = len(stages)
     mode = row.get("mode") or "full"
     return {
@@ -375,8 +377,10 @@ def serialize_kvv_run(db: Database, row: dict[str, Any]) -> dict[str, Any]:
         "external_evidence": from_json(row["external_evidence"], {}),
         "cancel_requested": bool(row["cancel_requested"]),
         "profile_name": PROFILE_NAMES.get(row["profile"], row["profile"]),
-        "progress": round(passed / total * 100, 1) if total else 0,
+        "progress": round(completed / total * 100, 1) if total else 0,
         "passed_stages": passed,
+        "failed_stages": failed,
+        "completed_stages": completed,
         "total_stages": total,
         "stages": [
             {
@@ -388,6 +392,21 @@ def serialize_kvv_run(db: Database, row: dict[str, Any]) -> dict[str, Any]:
             for stage in stages
         ],
     }
+
+
+def kvv_failure_summary(db: Database, run_id: str) -> tuple[str, str]:
+    """汇总已标记失败的阶段；执行进度与是否通过分开计算。"""
+    failures = db.query(
+        "SELECT name, error FROM kvv_stages WHERE run_id = ? AND status = 'failed' ORDER BY position",
+        (run_id,),
+    )
+    if not failures:
+        return "", ""
+    summary = f"{len(failures)} 个阶段未通过"
+    details = "；".join(
+        f"{stage['name']}：{stage['error'] or '未通过'}" for stage in failures
+    )
+    return f"检测已执行完成，{summary}", f"{summary}：{details}"[:4000]
 
 
 def kvv_status(db: Database, model: dict[str, Any]) -> dict[str, Any]:
@@ -564,13 +583,14 @@ def submit_deepswe(
         "完整 KVV 已通过" if mode == "full"
         else "自定义阶段已完成，不构成完整准入"
     )
+    failure_message, failure_error = kvv_failure_summary(db, row["id"])
     db.execute(
         """UPDATE kvv_runs SET status = ?, current_stage = ?, error = ?, external_evidence = ?,
         completed_at = ?, updated_at = ? WHERE id = ?""",
         (
             "passed" if run_passed else "failed",
-            completion_message if run_passed else "DeepSWE 未达到阈值",
-            "" if run_passed else error,
+            completion_message if run_passed else (failure_message or "仍有阶段未完成"),
+            "" if run_passed else (failure_error or error or "仍有阶段未通过"),
             to_json(evidence), now, now, row["id"],
         ),
     )
@@ -1014,10 +1034,11 @@ async def execute_kvv_run(db: Database, run_id: str) -> None:
                     "UPDATE kvv_stages SET status = 'waiting_external', started_at = COALESCE(started_at, ?) WHERE id = ?",
                     (now, stage["id"]),
                 )
+                _, failure_error = kvv_failure_summary(db, run_id)
                 db.execute(
                     """UPDATE kvv_runs SET status = 'waiting_external', current_stage = ?,
-                    error = '', updated_at = ? WHERE id = ?""",
-                    ("等待提交 Pier DeepSWE 报告凭证", now, run_id),
+                    error = ?, updated_at = ? WHERE id = ?""",
+                    ("等待提交 Pier DeepSWE 报告凭证", failure_error, now, run_id),
                 )
                 return
 
@@ -1043,28 +1064,45 @@ async def execute_kvv_run(db: Database, run_id: str) -> None:
                 "UPDATE kvv_runs SET current_stage = ?, error = '', updated_at = ? WHERE id = ?",
                 (stage["name"], now, run_id),
             )
-            stage_env = env.copy()
-            args, cwd = command_for_stage(row, stage, stage_env)
-            db.execute("UPDATE kvv_stages SET command = ? WHERE id = ?", (shlex.join(args), stage["id"]))
-            stage_dir = Path(stage["log_path"]).parent / stage["stage_key"]
-            log_dir = stage_dir / "logs"
-            before = set(log_dir.glob("*.eval")) if log_dir.exists() else set()
-            code = await run_command(run_id, args, cwd, stage_env, Path(stage["log_path"]), secrets)
-            if code != 0:
-                current = get_kvv_run(db, run_id)
-                if current and current.get("status") == "cancelled":
-                    raise KvvCancelled()
-                raise KvvError(f"{stage['name']} 执行失败（exit {code}），请查看阶段日志")
+            try:
+                stage_env = env.copy()
+                args, cwd = command_for_stage(row, stage, stage_env)
+                db.execute("UPDATE kvv_stages SET command = ? WHERE id = ?", (shlex.join(args), stage["id"]))
+                stage_dir = Path(stage["log_path"]).parent / stage["stage_key"]
+                log_dir = stage_dir / "logs"
+                before = set(log_dir.glob("*.eval")) if log_dir.exists() else set()
+                code = await run_command(run_id, args, cwd, stage_env, Path(stage["log_path"]), secrets)
+                if code != 0:
+                    current = get_kvv_run(db, run_id)
+                    if current and (current.get("status") == "cancelled" or current.get("cancel_requested")):
+                        raise KvvCancelled()
+                    raise KvvError(f"执行失败（exit {code}），请查看阶段日志")
 
-            score: float | None = None
-            details: dict[str, Any] = {}
-            artifacts: dict[str, Any] = {}
-            if stage["stage_key"] == "beam_generate":
-                score, details, artifacts = analyze_beam(run_id, with_scores=False)
-            elif stage["stage_key"] == "beam_judge":
-                score, details, artifacts = analyze_beam(run_id, with_scores=True)
-            elif stage["kind"] == "benchmark":
-                score, details, artifacts = latest_inspect_score(stage_dir, before)
+                score: float | None = None
+                details: dict[str, Any] = {}
+                artifacts: dict[str, Any] = {}
+                if stage["stage_key"] == "beam_generate":
+                    score, details, artifacts = analyze_beam(run_id, with_scores=False)
+                elif stage["stage_key"] == "beam_judge":
+                    score, details, artifacts = analyze_beam(run_id, with_scores=True)
+                elif stage["kind"] == "benchmark":
+                    score, details, artifacts = latest_inspect_score(stage_dir, before)
+            except KvvCancelled:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                current = get_kvv_run(db, run_id)
+                if current and (current.get("status") == "cancelled" or current.get("cancel_requested")):
+                    raise KvvCancelled()
+                message = (str(exc) or type(exc).__name__)[:1000]
+                db.execute(
+                    "UPDATE kvv_stages SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                    (message, utcnow(), stage["id"]),
+                )
+                active_stage_id = None
+                continue
+
             passed = True
             error = ""
             if stage["threshold"] is not None:
@@ -1081,10 +1119,19 @@ async def execute_kvv_run(db: Database, run_id: str) -> None:
                 ),
             )
             active_stage_id = None
-            if not passed:
-                mark_run_failed(db, run_id, f"{stage['name']}：{error}")
-                return
-        if db.scalar("SELECT COUNT(*) FROM kvv_stages WHERE run_id = ? AND status != 'passed'", (run_id,)) == 0:
+
+        row = get_kvv_run(db, run_id)
+        if row and (row["cancel_requested"] or row["status"] == "cancelled"):
+            raise KvvCancelled()
+        failure_message, failure_error = kvv_failure_summary(db, run_id)
+        if failure_message:
+            now = utcnow()
+            db.execute(
+                """UPDATE kvv_runs SET status = 'failed', current_stage = ?, error = ?,
+                completed_at = ?, updated_at = ? WHERE id = ?""",
+                (failure_message, failure_error, now, now, run_id),
+            )
+        elif db.scalar("SELECT COUNT(*) FROM kvv_stages WHERE run_id = ? AND status != 'passed'", (run_id,)) == 0:
             now = utcnow()
             db.execute(
                 """UPDATE kvv_runs SET status = 'passed',
