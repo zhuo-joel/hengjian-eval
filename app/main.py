@@ -33,7 +33,16 @@ from .kvv import (
     tail_log,
 )
 from .providers import PRESET_MAP, PROVIDER_PRESETS, ProviderError, chat_completion
-from .report import build_csv_report, build_html_report, build_json_report, normalize_result, summarize_results
+from .report import (
+    build_csv_report,
+    build_html_report,
+    build_json_report,
+    build_kvv_html_report,
+    build_kvv_markdown_report,
+    build_markdown_report,
+    normalize_result,
+    summarize_results,
+)
 from .schemas import (
     DatasetCreate, DatasetItemInput, KvvExternalResult, KvvRunCreate,
     ModelCreate, ModelTestRequest, ModelUpdate, RunCreate,
@@ -372,16 +381,30 @@ def create_app(
         tail = max(1, min(tail, 1000))
         return {"stage_id": stage_id, "content": tail_log(stage["log_path"], tail)}
 
-    @app.get("/api/kvv/runs/{run_id}/export/json")
-    async def export_kvv_run(run_id: str, request: Request):
+    @app.get("/api/kvv/runs/{run_id}/export/{export_format}")
+    async def export_kvv_run(run_id: str, export_format: str, request: Request):
         db = get_db(request)
         row = get_kvv_run(db, run_id)
         if not row:
             raise HTTPException(404, "KVV 检测任务不存在")
-        return JSONResponse(
-            content=serialize_kvv_run(db, row),
-            headers={"Content-Disposition": f'attachment; filename="hengjian-{run_id}.json"'},
-        )
+        report = serialize_kvv_run(db, row)
+        filename = f"hengjian-{run_id}.{export_format}"
+        if export_format == "html":
+            return HTMLResponse(
+                build_kvv_html_report(report),
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+        if export_format in {"md", "markdown"}:
+            return PlainTextResponse(
+                build_kvv_markdown_report(report), media_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="hengjian-{run_id}.md"'},
+            )
+        if export_format == "json":
+            return JSONResponse(
+                content=report,
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+        raise HTTPException(400, "支持 html、md 或 json 格式")
 
     @app.get("/api/datasets")
     async def list_datasets(request: Request):
@@ -502,6 +525,11 @@ def create_app(
                 build_html_report(row, results),
                 headers={"Content-Disposition": f'attachment; filename="{filename}"'},
             )
+        if export_format in {"md", "markdown"}:
+            return PlainTextResponse(
+                build_markdown_report(row, results), media_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="hengjian-{run_id}.md"'},
+            )
         if export_format == "json":
             return JSONResponse(
                 content=json.loads(build_json_report(row, results)),
@@ -512,7 +540,7 @@ def create_app(
                 build_csv_report(results), media_type="text/csv; charset=utf-8",
                 headers={"Content-Disposition": f'attachment; filename="{filename}"'},
             )
-        raise HTTPException(400, "支持 html、json 或 csv 格式")
+        raise HTTPException(400, "支持 html、md、json 或 csv 格式")
 
     return app
 

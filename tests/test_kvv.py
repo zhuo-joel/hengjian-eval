@@ -270,6 +270,18 @@ def test_complete_kvv_external_evidence_and_evaluation_unlock(client):
     assert exported.status_code == 200
     assert len(exported.json()["stages"]) == 17
     assert "kvv-test-secret-key" not in exported.text
+    html_report = client.get(f"/api/kvv/runs/{created['id']}/export/html")
+    assert html_report.status_code == 200
+    assert "完整 KVV 已通过" in html_report.text
+    assert "DeepSWE 外部凭证" in html_report.text
+    assert "https://example.com/pier/report-123" in html_report.text
+    markdown_report = client.get(f"/api/kvv/runs/{created['id']}/export/md")
+    assert markdown_report.status_code == 200
+    assert markdown_report.headers["content-type"].startswith("text/markdown")
+    assert "# 衡鉴 · Kimi KVV 检测报告" in markdown_report.text
+    assert "## DeepSWE 外部凭证" in markdown_report.text
+    assert "report-123" in markdown_report.text
+    assert "kvv-test-secret-key" not in markdown_report.text
 
 
 def test_quick_preflight_passes_without_unlocking_evaluation(client):
@@ -297,6 +309,57 @@ def test_quick_preflight_passes_without_unlocking_evaluation(client):
     exported = client.get(f"/api/kvv/runs/{created['id']}/export/json")
     assert exported.json()["mode"] == "quick"
     assert len(exported.json()["stages"]) == 5
+
+
+def test_kvv_html_and_markdown_reports_for_failed_quick_run(client):
+    model = create_kimi(client)
+    created = start_kvv(client, model["id"], mode="quick")
+    wait_for_kvv(client, created["id"], "passed")
+    db = client.app.state.db
+    special_error = "temperature=0.6 rejected: <script>alert(1)</script> | immutable_param"
+    db.execute(
+        """UPDATE kvv_stages SET status = 'failed', error = ?, details = ?, command = ?
+        WHERE run_id = ? AND stage_key = 'verify_parameters'""",
+        (special_error, to_json({"case": "thinking", "passed": 18, "failed": 1}),
+         "local-command-must-not-be-exported", created["id"]),
+    )
+    db.execute(
+        """UPDATE kvv_stages SET status = 'failed', error = '执行失败（exit 1），请查看阶段日志'
+        WHERE run_id = ? AND stage_key = 'verify_tool_call_json_schema'""",
+        (created["id"],),
+    )
+    db.execute(
+        """UPDATE kvv_runs SET status = 'failed', current_stage = '检测已执行完成，2 个阶段未通过',
+        error = '2 个阶段未通过，请查看各阶段失败原因' WHERE id = ?""",
+        (created["id"],),
+    )
+
+    html_report = client.get(f"/api/kvv/runs/{created['id']}/export/html")
+    assert html_report.status_code == 200
+    assert html_report.headers["content-disposition"].endswith(f'hengjian-{created["id"]}.html"')
+    assert "快速预检" in html_report.text
+    assert "仅用于诊断，不构成完整准入" in html_report.text
+    assert "检测已执行完成，2 个阶段未通过" in html_report.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_report.text
+    assert "<script>alert(1)</script>" not in html_report.text
+    assert "阶段结构化结果" in html_report.text
+    assert "local-command-must-not-be-exported" not in html_report.text
+    assert created["stages"][0]["log_path"] not in html_report.text
+
+    markdown = client.get(f"/api/kvv/runs/{created['id']}/export/md")
+    assert markdown.status_code == 200
+    assert markdown.headers["content-type"].startswith("text/markdown")
+    assert markdown.headers["content-disposition"].endswith(f'hengjian-{created["id"]}.md"')
+    assert "# 衡鉴 · Kimi KVV 检测报告" in markdown.text
+    assert "| 3 | 2 | 5 | 5 | 100.0% |" in markdown.text
+    assert "仅用于诊断，不构成完整准入" in markdown.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; \\| immutable_param" in markdown.text
+    assert "## 阶段结构化结果" in markdown.text
+    assert '"case": "thinking"' in markdown.text
+    assert "local-command-must-not-be-exported" not in markdown.text
+    assert created["stages"][0]["log_path"] not in markdown.text
+    unsupported = client.get(f"/api/kvv/runs/{created['id']}/export/pdf")
+    assert unsupported.status_code == 400
 
 
 def test_k2_quick_preflight_needs_no_judge(client):

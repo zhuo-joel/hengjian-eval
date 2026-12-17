@@ -180,6 +180,16 @@ def test_full_evaluation_flow_and_exports(client):
     assert "衡鉴 · 大模型评测报告" in html.text
     assert "自动化全流程评测" in html.text
 
+    markdown = client.get(f"/api/runs/{run_id}/export/md")
+    assert markdown.status_code == 200
+    assert markdown.headers["content-type"].startswith("text/markdown")
+    assert markdown.headers["content-disposition"].endswith(f'hengjian-{run_id}.md"')
+    assert "# 衡鉴 · 大模型评测报告" in markdown.text
+    assert "## 模型总览" in markdown.text
+    assert "## 逐条结果" in markdown.text
+    assert "自动化全流程评测" in markdown.text
+    assert "裁判说明" in markdown.text
+
     exported = client.get(f"/api/runs/{run_id}/export/json")
     assert exported.status_code == 200
     report = exported.json()
