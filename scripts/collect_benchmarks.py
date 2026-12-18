@@ -6,7 +6,9 @@
     python scripts/collect_benchmarks.py --benchmark gsm8k --count 50
     python scripts/collect_benchmarks.py --benchmark all --count 20 --offset 0
     python scripts/collect_benchmarks.py --benchmark all --count 50 --backend parquet
+    python scripts/collect_benchmarks.py --benchmark all --all-rows --backend parquet
 
+--all-rows 读取完整官方 split，仅供本地收集，不受在线导入单次条数限制。
 默认 auto 优先通过 HF_ENDPOINT（默认 hf-mirror.com）读取 Parquet，失败再回退
 Dataset Server；也可用 HF_DATASETS_SERVER_URL 指定兼容的 rows 服务。
 """
@@ -29,6 +31,7 @@ from app.benchmarks import (  # noqa: E402
     BenchmarkError,
     build_items,
     dataset_metadata,
+    fetch_all_rows_parquet,
     fetch_rows,
 )
 from app.db import to_json  # noqa: E402
@@ -37,7 +40,9 @@ from app.db import to_json  # noqa: E402
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark", choices=["all", *BENCHMARKS], default="all")
-    parser.add_argument("--count", type=int, default=50, help=f"每个数据集收集条数，1-{MAX_IMPORT_COUNT}")
+    count_group = parser.add_mutually_exclusive_group()
+    count_group.add_argument("--count", type=int, default=50, help=f"每个数据集收集条数，1-{MAX_IMPORT_COUNT}")
+    count_group.add_argument("--all-rows", action="store_true", help="收集完整官方 split，始终使用 Parquet")
     parser.add_argument("--offset", type=int, default=0, help="官方 split 内的零起始偏移量")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "benchmarks")
     parser.add_argument("--base-url", default=None, help="可选的 Dataset Server 兼容服务地址，强制走 rows")
@@ -49,25 +54,33 @@ def parse_args() -> argparse.Namespace:
 
 async def collect_one(spec_id: str, args: argparse.Namespace) -> dict:
     spec = BENCHMARKS[spec_id]
-    rows, total = await fetch_rows(
-        spec,
-        count=args.count,
-        offset=args.offset,
-        base_url=args.base_url,
-        backend=args.backend,
-        endpoint=args.endpoint,
-    )
+    if args.all_rows:
+        rows, total = await fetch_all_rows_parquet(spec, endpoint=args.endpoint)
+    else:
+        rows, total = await fetch_rows(
+            spec,
+            count=args.count,
+            offset=args.offset,
+            base_url=args.base_url,
+            backend=args.backend,
+            endpoint=args.endpoint,
+        )
     items = build_items(spec, rows, offset=args.offset)
+    del rows
     metadata = dataset_metadata(spec, offset=args.offset, count=len(items), total=total)
     metadata["collected_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    metadata["requested_download_backend"] = "rows" if args.base_url else (args.backend or "auto")
+    metadata["requested_download_backend"] = "parquet" if args.all_rows else ("rows" if args.base_url else (args.backend or "auto"))
+    metadata["collection_scope"] = "full" if args.all_rows else "window"
+    metadata["is_complete"] = args.all_rows and args.offset == 0 and len(items) == total
 
     target_dir = args.output / spec.id
     target_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{spec.split}-offset{args.offset}-count{len(items)}"
+    stem = f"{spec.split}-full-count{len(items)}" if args.all_rows else f"{spec.split}-offset{args.offset}-count{len(items)}"
     data_path = target_dir / f"{stem}.jsonl"
     manifest_path = target_dir / f"{stem}.manifest.json"
-    data_path.write_text("".join(f"{to_json(item)}\n" for item in items), encoding="utf-8")
+    with data_path.open("w", encoding="utf-8") as handle:
+        for item in items:
+            handle.write(f"{to_json(item)}\n")
     manifest_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {
         "benchmark": spec.id,
@@ -84,11 +97,17 @@ async def main() -> int:
     if args.list:
         print(json.dumps([spec.public() for spec in BENCHMARKS.values()], ensure_ascii=False, indent=2))
         return 0
-    if not 1 <= args.count <= MAX_IMPORT_COUNT:
+    if not args.all_rows and not 1 <= args.count <= MAX_IMPORT_COUNT:
         print(f"错误：--count 必须在 1-{MAX_IMPORT_COUNT} 之间", file=sys.stderr)
         return 2
     if args.offset < 0:
         print("错误：--offset 不能为负数", file=sys.stderr)
+        return 2
+    if args.all_rows and args.offset != 0:
+        print("错误：--all-rows 必须从 offset 0 开始，以确保数据完整", file=sys.stderr)
+        return 2
+    if args.all_rows and (args.base_url or args.backend == "rows"):
+        print("错误：全量收集仅支持 Parquet 通道", file=sys.stderr)
         return 2
 
     selected = list(BENCHMARKS) if args.benchmark == "all" else [args.benchmark]

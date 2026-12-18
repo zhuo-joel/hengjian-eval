@@ -302,6 +302,31 @@ def test_fetch_rows_parquet_preserves_global_offset_across_shards(monkeypatch):
     ]
 
 
+def test_fetch_all_rows_parquet_reads_every_shard(monkeypatch):
+    spec = replace(BENCHMARKS["gsm8k"], total_rows=6)
+    requested_paths = []
+
+    def handler(request):
+        requested_paths.append(request.url.path)
+        if request.url.path == "/api/datasets/openai/gsm8k/parquet":
+            return httpx.Response(200, json={"main": {"test": [
+                "https://hf-mirror.com/api/datasets/openai/gsm8k/parquet/main/test/0.parquet",
+                "https://hf-mirror.com/api/datasets/openai/gsm8k/parquet/main/test/1.parquet",
+            ]}})
+        if request.url.path.endswith("/0000.parquet"):
+            return httpx.Response(200, content=_parquet_bytes([{"value": index} for index in range(3)]))
+        if request.url.path.endswith("/0001.parquet"):
+            return httpx.Response(200, content=_parquet_bytes([{"value": index} for index in range(3, 6)]))
+        return httpx.Response(404, text="unexpected URL")
+
+    _install_mock_transport(monkeypatch, handler)
+    rows, total = asyncio.run(benchmarks.fetch_all_rows_parquet(spec))
+
+    assert [row["value"] for row in rows] == list(range(6))
+    assert total == 6
+    assert len(requested_paths) == 3
+
+
 def test_fetch_rows_auto_falls_back_to_dataset_server(monkeypatch):
     requested_paths = []
 

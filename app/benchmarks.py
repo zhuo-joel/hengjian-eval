@@ -210,12 +210,12 @@ def _parse_parquet(content: bytes) -> list[dict[str, Any]]:
 async def fetch_rows_parquet(
     spec: BenchmarkSpec,
     *,
-    count: int,
+    count: int | None,
     offset: int,
     endpoint: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """通过镜像 Parquet 分片读取固定窗口，保持跨分片的全局行号。"""
-    if not 1 <= count <= MAX_IMPORT_COUNT:
+    """通过镜像 Parquet 分片读取固定窗口；count=None 时读取完整 split。"""
+    if count is not None and not 1 <= count <= MAX_IMPORT_COUNT:
         raise BenchmarkError(f"单次导入条数必须在 1-{MAX_IMPORT_COUNT} 之间")
     if offset < 0:
         raise BenchmarkError("offset 不能为负数")
@@ -245,9 +245,12 @@ async def fetch_rows_parquet(
                 if offset >= total:
                     continue
                 start = max(0, offset - shard_start)
-                needed = count - len(rows)
-                rows.extend(shard_rows[start:start + needed])
-                if len(rows) >= count:
+                selected = shard_rows[start:]
+                if count is not None:
+                    needed = count - len(rows)
+                    selected = selected[:needed]
+                rows.extend(selected)
+                if count is not None and len(rows) >= count:
                     # 后续分片未读取时，使用目录中已核实的官方总行数。
                     total = max(total, spec.total_rows)
                     break
@@ -260,7 +263,16 @@ async def fetch_rows_parquet(
         raise BenchmarkError(f"offset {offset} 超出上游总行数 {total}")
     if not rows:
         raise BenchmarkError("Parquet 分片没有返回样本，请调整 offset 或稍后重试")
-    return rows[:count], total
+    return rows if count is None else rows[:count], total
+
+
+async def fetch_all_rows_parquet(
+    spec: BenchmarkSpec,
+    *,
+    endpoint: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """仅供本地批量收集使用：读取完整官方 split，不受在线导入条数限制。"""
+    return await fetch_rows_parquet(spec, count=None, offset=0, endpoint=endpoint)
 
 
 async def fetch_rows_dataset_server(
