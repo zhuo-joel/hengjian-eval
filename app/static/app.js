@@ -28,7 +28,11 @@ const ICONS = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
 };
 
-const METRIC_NAMES = { similarity: "参考相似度", keywords: "要点覆盖", exact: "完全匹配", llm_judge: "裁判评分" };
+const METRIC_NAMES = {
+  similarity: "参考相似度", keywords: "要点覆盖", exact: "完全匹配", benchmark: "Benchmark 专用", llm_judge: "裁判评分",
+  gsm8k_numeric: "GSM8K 数值答案", arc_choice: "ARC 选项准确率", halu_eval_label: "HaluEval 标签",
+  ragbench_label: "RAGBench 标签", hotpot_exact: "HotpotQA EM", hotpot_f1: "HotpotQA F1",
+};
 const STATUS = {
   pending: ["等待执行", "warning"], running: ["正在评测", "primary running"],
   completed: ["已完成", "success"], completed_with_errors: ["部分失败", "warning"], failed: ["执行失败", "danger"],
@@ -54,7 +58,7 @@ const KVV_EFFORT_HELP = {
   max: "max：最高推理投入，通常耗时与消耗最高；得分不保证必然更高。",
 };
 const state = {
-  providers: [], models: [], datasets: [], currentRun: null, currentKvv: null,
+  providers: [], models: [], datasets: [], benchmarks: [], currentRun: null, currentKvv: null,
   resultFilters: { model: "", category: "", status: "", search: "" }, poll: null,
 };
 const main = document.getElementById("main");
@@ -201,8 +205,11 @@ function renderModels() {
 }
 
 function renderDatasets() {
-  const cards = state.datasets.map(dataset => `<article class="dataset-card"><div class="dataset-icon">${icon("dataset")}</div><h3>${esc(dataset.name)}</h3><p>${esc(dataset.description || "暂无数据集描述")}</p><div class="dataset-meta"><span>${dataset.item_count} 条样本</span><span>${fmtDate(dataset.created_at)}</span></div><div class="dataset-card-foot"><span class="badge primary">评测就绪</span><button class="text-button" data-action="view-dataset" data-id="${esc(dataset.id)}">查看样本 ${icon("arrow")}</button></div></article>`).join("");
-  main.innerHTML = `<div class="page-head"><div><h1>数据集</h1><p>沉淀中文业务样本、参考答案和期望要点，构建可持续回归的评测资产。</p></div><div class="page-actions"><button class="button primary" data-action="add-dataset">${icon("plus")}新建数据集</button></div></div>${state.datasets.length ? `<div class="dataset-grid">${cards}</div>` : emptyState("还没有数据集", "通过 JSON 手工录入，或直接导入 JSONL / CSV 文件。", '<button class="button primary" data-action="add-dataset">创建数据集</button>')}`;
+  const cards = state.datasets.map(dataset => {
+    const isBenchmark = Boolean(dataset.metadata?.benchmark_id);
+    return `<article class="dataset-card"><div class="dataset-icon">${icon("dataset")}</div><h3>${esc(dataset.name)}</h3><p>${esc(dataset.description || "暂无数据集描述")}</p><div class="dataset-meta"><span>${dataset.item_count} 条样本</span><span>${isBenchmark ? `${esc(dataset.metadata.source_split)} · ${esc(dataset.metadata.source_offset)} 起` : fmtDate(dataset.created_at)}</span></div><div class="dataset-card-foot"><span class="badge ${isBenchmark ? "success" : "primary"}">${isBenchmark ? "公开 Benchmark" : "评测就绪"}</span><button class="text-button" data-action="view-dataset" data-id="${esc(dataset.id)}">查看样本 ${icon("arrow")}</button></div></article>`;
+  }).join("");
+  main.innerHTML = `<div class="page-head"><div><h1>数据集</h1><p>管理业务回归样本，也可按官方 split 导入公开 Benchmark，保留来源、许可证与评分口径。</p></div><div class="page-actions"><button class="button" data-action="browse-benchmarks">${icon("download")}公开 Benchmark</button><button class="button primary" data-action="add-dataset">${icon("plus")}新建数据集</button></div></div>${state.datasets.length ? `<div class="dataset-grid">${cards}</div>` : emptyState("还没有数据集", "通过 JSON 手工录入、上传文件，或从 7 个公开 Benchmark 按需导入。", '<button class="button" data-action="browse-benchmarks">浏览公开 Benchmark</button><button class="button primary" data-action="add-dataset">创建数据集</button>')}`;
 }
 
 async function renderRuns() {
@@ -332,12 +339,22 @@ function openDatasetModal() {
   openModal(`${modalHeader("新建数据集", "每个样本至少包含 input；reference 与 expected_keywords 用于自动评分")}<div class="modal-body"><div class="segmented"><button class="active" data-action="dataset-mode" data-mode="manual">JSON 录入</button><button data-action="dataset-mode" data-mode="import">文件导入</button></div><form id="dataset-form" data-panel="manual"><div class="form-grid"><div class="form-field"><label>数据集名称 <em>*</em></label><input class="input" name="name" required placeholder="例如：客服场景回归集"></div><div class="form-field"><label>描述</label><input class="input" name="description" placeholder="说明适用业务与评测目标"></div></div><div class="form-field" style="margin-top:16px"><label>样本 JSON 数组 <em>*</em></label><textarea class="textarea code" name="items" required spellcheck="false">${esc(example)}</textarea><small>字段：input（必填）、reference、expected_keywords、category、metadata；单次最多 2000 条。</small></div><div class="modal-foot" style="margin:0 -24px -22px;padding:15px 24px"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">创建数据集</button></div></form><form id="dataset-import-form" data-panel="import" hidden><div class="form-grid"><div class="form-field"><label>数据集名称</label><input class="input" name="name" placeholder="留空则使用文件名"></div><div class="form-field"><label>描述</label><input class="input" name="description"></div></div><div class="upload-zone" style="margin-top:16px">${icon("upload")}<p><strong>选择 UTF-8 编码的数据文件</strong></p><input type="file" name="file" accept=".json,.jsonl,.ndjson,.csv" required><p class="muted">支持 .json / .jsonl / .csv，最大 2 MB</p></div><div class="info-box" style="margin-top:16px">CSV 表头需包含 input，可选 reference、expected_keywords、category。多个关键词使用 |、顿号或分号分隔。</div><div class="modal-foot" style="margin:20px -24px -22px"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">上传并创建</button></div></form></div>`, "large");
 }
 
+async function openBenchmarkModal() {
+  openModal(`${modalHeader("公开 Benchmark", "正在读取数据目录…")}<div class="modal-body">${pageLoading()}</div>`, "xlarge");
+  try {
+    if (!state.benchmarks.length) state.benchmarks = (await api("/api/benchmarks")).items;
+    const options = state.benchmarks.map(spec => `<label class="benchmark-option"><input type="radio" name="benchmark_id" value="${esc(spec.id)}" ${spec.id === "gsm8k" ? "checked" : ""} required><span class="benchmark-option-main"><span class="benchmark-option-title"><strong>${esc(spec.name)}</strong><span class="badge ${spec.recommended_metrics.includes("benchmark") ? "success" : "warning"}">${spec.recommended_metrics.includes("benchmark") ? "离线评分" : "LLM 裁判"}</span></span><span class="benchmark-source mono">${esc(spec.dataset)} · ${esc(spec.config)} · ${esc(spec.split)}</span><span class="benchmark-description">${esc(spec.description)}</span><span class="benchmark-meta">上游 ${fmtNumber(spec.total_rows)} 条 · ${esc(spec.score_scope)} · 许可：${esc(spec.license)}</span></span><a class="icon-button" href="${esc(spec.source_url)}" target="_blank" rel="noreferrer" title="查看上游数据集">${icon("arrow")}</a></label>`).join("");
+    modalRoot.querySelector(".modal").innerHTML = `${modalHeader("公开 Benchmark", "从 Hugging Face 官方数据服务按需读取；固定 split + offset + count，便于复现")}<form id="benchmark-import-form"><div class="modal-body"><div class="info-box" style="margin-bottom:16px">导入阶段只下载数据，不调用模型。TruthfulQA 与 IFBench 默认需要裁判模型，后续评测会产生额外费用；其得分仅作诊断，不等同于官方榜单。</div><div class="benchmark-list">${options}</div><div class="form-grid" style="margin-top:18px"><div class="form-field"><label>导入条数 <em>*</em></label><input class="input" type="number" name="count" min="1" max="500" value="50" required><small>单次 1–500 条</small></div><div class="form-field"><label>上游 offset <em>*</em></label><input class="input" type="number" name="offset" min="0" value="0" required><small>从 0 开始，不随机切片</small></div><div class="form-field full"><label>自定义数据集名称</label><input class="input" name="name" maxlength="100" placeholder="留空则自动包含 Benchmark、split 和行号范围"></div></div></div><div class="modal-foot"><span class="foot-note">RAGBench 的 Dataset Card 未声明许可证，再分发前请核对上游条款。</span><button class="button" type="button" data-action="close-modal">取消</button><button class="button primary" type="submit">${icon("download")}下载并导入</button></div></form>`;
+  } catch (error) { toast(error.message, "error"); closeModal(); }
+}
+
 async function openDataset(id) {
   openModal(`${modalHeader("数据集详情", "正在读取样本…")}<div class="modal-body">${pageLoading()}</div>`, "xlarge");
   try {
     const data = await api(`/api/datasets/${encodeURIComponent(id)}`);
     const rows = data.items.map((item, index) => `<tr><td class="muted">${index + 1}</td><td><span class="badge">${esc(item.category)}</span></td><td style="min-width:280px;white-space:pre-wrap">${esc(item.input)}</td><td style="min-width:250px;white-space:pre-wrap">${esc(item.reference || "—")}</td><td>${item.expected_keywords.map(word => `<span class="keyword">${esc(word)}</span>`).join("") || "—"}</td></tr>`).join("");
-    modalRoot.querySelector(".modal").innerHTML = `${modalHeader(data.name, data.description)}<div class="modal-body"><div class="info-box" style="margin-bottom:16px">共 ${data.items.length} 条样本。参考答案用于相似度和完全匹配评分，期望要点用于关键词覆盖评分。</div><div class="table-wrap"><table><thead><tr><th>#</th><th>分类</th><th>输入</th><th>参考答案</th><th>期望要点</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="modal-foot"><button class="button" data-action="close-modal">关闭</button><button class="button primary" data-action="new-run">用此数据集评测</button></div>`;
+    const provenance = data.metadata?.benchmark_id ? `<div class="info-box" style="margin-bottom:12px"><strong>${esc(data.metadata.source_dataset)}</strong> · ${esc(data.metadata.source_config)} · ${esc(data.metadata.source_split)} · offset ${esc(data.metadata.source_offset)}<br>评分口径：${esc(data.metadata.score_scope)} · 许可：${esc(data.metadata.license)} · <a href="${esc(data.metadata.source_url)}" target="_blank" rel="noreferrer" class="text-button">查看上游来源</a></div>` : "";
+    modalRoot.querySelector(".modal").innerHTML = `${modalHeader(data.name, data.description)}<div class="modal-body">${provenance}<div class="info-box" style="margin-bottom:16px">共 ${data.items.length} 条样本。参考答案用于相似度和完全匹配评分，期望要点用于关键词覆盖评分。</div><div class="table-wrap"><table><thead><tr><th>#</th><th>分类</th><th>输入</th><th>参考答案</th><th>期望要点</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="modal-foot"><button class="button" data-action="close-modal">关闭</button><button class="button primary" data-action="new-run">用此数据集评测</button></div>`;
   } catch (error) { toast(error.message, "error"); closeModal(); }
 }
 
@@ -346,7 +363,20 @@ function openRunModal() {
   if (!state.models.length) { toast("请先接入一个模型", "error"); openModelModal(); return; }
   const demo = state.models.filter(model => model.provider === "mock");
   const selected = new Set((demo.length ? demo : state.models).slice(0, 3).map(model => model.id));
-  openModal(`${modalHeader("新建评测", "选择同一数据集与多个候选模型，执行可复现的横向对比")}<form id="run-form"><div class="modal-body"><div class="form-grid"><div class="form-field"><label>任务名称 <em>*</em></label><input class="input" name="name" required value="中文模型对比 · ${new Date().toLocaleDateString("zh-CN")}"></div><div class="form-field"><label>评测数据集 <em>*</em></label><select class="select" name="dataset_id">${state.datasets.map(dataset => `<option value="${esc(dataset.id)}">${esc(dataset.name)}（${dataset.item_count} 条）</option>`).join("")}</select></div></div><div class="form-section"><h3>候选模型 <em>*</em></h3><p>建议选择 2–5 个模型；任务数 = 样本数 × 模型数。</p></div><div class="checkbox-grid">${state.models.map(model => `<label class="check-card${model.requires_kvv && !model.kvv?.verified ? " gate-locked" : ""}"><input type="checkbox" name="model_ids" value="${esc(model.id)}" ${selected.has(model.id) && (!model.requires_kvv || model.kvv?.verified) ? "checked" : ""} ${model.requires_kvv && !model.kvv?.verified ? "disabled" : ""}><span><strong>${esc(model.name)}</strong><small>${esc(model.model)}${model.requires_kvv ? ` · ${model.kvv?.verified ? "KVV 已通过" : "需先通过完整 KVV"}` : ""}</small></span></label>`).join("")}</div><div id="run-kvv-warning"></div><div class="form-section"><h3>评分方式</h3><p>离线指标可独立运行；裁判评分会额外调用所选裁判模型。</p></div><div class="metric-grid">${[["similarity", "参考相似度", "中文离线初筛"], ["keywords", "要点覆盖", "检查关键信息"], ["exact", "完全匹配", "严格答案校验"], ["llm_judge", "LLM 裁判", "综合评价质量"]].map(([value, label, desc], index) => `<label class="check-card"><input type="checkbox" name="metrics" value="${value}" ${index < 2 ? "checked" : ""}><span><strong>${label}</strong><small>${desc}</small></span></label>`).join("")}</div><div class="form-field" id="judge-field" style="margin-top:14px" hidden><label>裁判模型 <em>*</em></label><select class="select" name="judge_model_id"><option value="">请选择</option>${state.models.map(model => `<option value="${esc(model.id)}">${esc(model.name)} · ${esc(model.model)}</option>`).join("")}</select><small>演示裁判使用本地启发式生成 JSON，仅用于验证流程；正式结论请选择真实强模型并进行人工抽检。</small></div><details class="advanced"><summary>高级参数：温度、Token、并发与系统提示词</summary><div class="advanced-body"><div class="form-grid"><div class="form-field"><label>温度</label><input class="input" type="number" name="temperature" min="0" max="2" step="0.1" value="0.2"></div><div class="form-field"><label>最大输出 Token</label><input class="input" type="number" name="max_tokens" min="16" max="32768" value="1024"></div><div class="form-field"><label>并发数</label><input class="input" type="number" name="concurrency" min="1" max="10" value="3"></div></div><div class="form-field" style="margin-top:16px"><label>系统提示词</label><textarea class="textarea" name="system_prompt">你是一个严谨、乐于助人的中文助手。请准确、清晰地回答用户问题。</textarea></div></div></details></div><div class="modal-foot"><span class="foot-note" id="run-estimate"></span><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">${icon("play")}开始评测</button></div></form>`, "large");
+  openModal(`${modalHeader("新建评测", "选择同一数据集与多个候选模型，执行可复现的横向对比")}<form id="run-form"><div class="modal-body"><div class="form-grid"><div class="form-field"><label>任务名称 <em>*</em></label><input class="input" name="name" required value="中文模型对比 · ${new Date().toLocaleDateString("zh-CN")}"></div><div class="form-field"><label>评测数据集 <em>*</em></label><select class="select" name="dataset_id">${state.datasets.map(dataset => `<option value="${esc(dataset.id)}">${esc(dataset.name)}（${dataset.item_count} 条）</option>`).join("")}</select></div></div><div class="form-section"><h3>候选模型 <em>*</em></h3><p>建议选择 2–5 个模型；任务数 = 样本数 × 模型数。</p></div><div class="checkbox-grid">${state.models.map(model => `<label class="check-card${model.requires_kvv && !model.kvv?.verified ? " gate-locked" : ""}"><input type="checkbox" name="model_ids" value="${esc(model.id)}" ${selected.has(model.id) && (!model.requires_kvv || model.kvv?.verified) ? "checked" : ""} ${model.requires_kvv && !model.kvv?.verified ? "disabled" : ""}><span><strong>${esc(model.name)}</strong><small>${esc(model.model)}${model.requires_kvv ? ` · ${model.kvv?.verified ? "KVV 已通过" : "需先通过完整 KVV"}` : ""}</small></span></label>`).join("")}</div><div id="run-kvv-warning"></div><div class="form-section"><h3>评分方式</h3><p>离线指标可独立运行；裁判评分会额外调用所选裁判模型。</p></div><div class="metric-grid">${[["similarity", "参考相似度", "中文离线初筛"], ["keywords", "要点覆盖", "检查关键信息"], ["exact", "完全匹配", "严格答案校验"], ["benchmark", "Benchmark 专用", "数学/选择/F1/分类"], ["llm_judge", "LLM 裁判", "综合评价质量"]].map(([value, label, desc], index) => `<label class="check-card"><input type="checkbox" name="metrics" value="${value}" ${index < 2 ? "checked" : ""}><span><strong>${label}</strong><small>${desc}</small></span></label>`).join("")}</div><div class="form-field" id="judge-field" style="margin-top:14px" hidden><label>裁判模型 <em>*</em></label><select class="select" name="judge_model_id"><option value="">请选择</option>${state.models.map(model => `<option value="${esc(model.id)}">${esc(model.name)} · ${esc(model.model)}</option>`).join("")}</select><small>演示裁判使用本地启发式生成 JSON，仅用于验证流程；正式结论请选择真实强模型并进行人工抽检。</small></div><details class="advanced"><summary>高级参数：温度、Token、并发与系统提示词</summary><div class="advanced-body"><div class="form-grid"><div class="form-field"><label>温度</label><input class="input" type="number" name="temperature" min="0" max="2" step="0.1" value="0.2"></div><div class="form-field"><label>最大输出 Token</label><input class="input" type="number" name="max_tokens" min="16" max="32768" value="1024"></div><div class="form-field"><label>并发数</label><input class="input" type="number" name="concurrency" min="1" max="10" value="3"></div></div><div class="form-field" style="margin-top:16px"><label>系统提示词</label><textarea class="textarea" name="system_prompt">你是一个严谨、乐于助人的中文助手。请准确、清晰地回答用户问题。</textarea></div></div></details></div><div class="modal-foot"><span class="foot-note" id="run-estimate"></span><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">${icon("play")}开始评测</button></div></form>`, "large");
+  applyDatasetProfile();
+}
+
+function applyDatasetProfile() {
+  const form = document.getElementById("run-form");
+  if (!form) return;
+  const dataset = state.datasets.find(item => item.id === form.elements.dataset_id.value);
+  const recommended = dataset?.metadata?.recommended_metrics;
+  if (Array.isArray(recommended) && recommended.length) {
+    form.querySelectorAll('input[name="metrics"]').forEach(input => { input.checked = recommended.includes(input.value); });
+  }
+  if (dataset?.metadata?.recommended_max_tokens) form.elements.max_tokens.value = dataset.metadata.recommended_max_tokens;
+  if (dataset?.metadata?.benchmark_id) form.elements.temperature.value = 0;
   updateRunEstimate();
 }
 
@@ -549,7 +579,7 @@ function openResult(id) {
 async function handleSubmit(event) {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
-  const handlers = ["model-form", "test-model-form", "dataset-form", "dataset-import-form", "run-form", "kvv-form", "deepswe-form"];
+  const handlers = ["model-form", "test-model-form", "dataset-form", "dataset-import-form", "benchmark-import-form", "run-form", "kvv-form", "deepswe-form"];
   if (!handlers.includes(form.id)) return;
   event.preventDefault();
   setBusy(form, true);
@@ -614,6 +644,16 @@ async function handleSubmit(event) {
       const data = await api("/api/datasets/import", { method: "POST", body: values });
       await refreshCommon(); closeModal(); toast(`文件已导入为「${data.name}」`); renderDatasets();
     }
+    if (form.id === "benchmark-import-form") {
+      const values = Object.fromEntries(new FormData(form));
+      const benchmarkId = values.benchmark_id;
+      if (!benchmarkId) throw new Error("请选择一个公开 Benchmark");
+      const data = await api(`/api/benchmarks/${encodeURIComponent(benchmarkId)}/import`, {
+        method: "POST",
+        body: { count: Number(values.count), offset: Number(values.offset), name: values.name || "" },
+      });
+      await refreshCommon(); closeModal(); toast(`已导入「${data.name}」`); renderDatasets();
+    }
     if (form.id === "run-form") {
       const values = new FormData(form);
       const modelIds = values.getAll("model_ids");
@@ -668,6 +708,7 @@ document.addEventListener("click", async event => {
     }
   }
   if (action === "add-dataset") openDatasetModal();
+  if (action === "browse-benchmarks") await openBenchmarkModal();
   if (action === "view-dataset") openDataset(target.dataset.id);
   if (action === "dataset-mode") {
     modalRoot.querySelectorAll("[data-action='dataset-mode']").forEach(button => button.classList.toggle("active", button === target));
@@ -690,7 +731,8 @@ document.addEventListener("click", async event => {
 
 document.addEventListener("change", event => {
   if (event.target.id === "model-provider") updateProviderFields();
-  if (event.target.closest("#run-form")) updateRunEstimate();
+  if (event.target.closest("#run-form") && event.target.name === "dataset_id") applyDatasetProfile();
+  else if (event.target.closest("#run-form")) updateRunEstimate();
   if (event.target.closest("#kvv-form") && ["model_id", "profile"].includes(event.target.name)) updateKvvDefaults();
   if (event.target.closest("#kvv-form") && ["mode", "stage_ids"].includes(event.target.name)) renderKvvModePanel(event.target.form?._kvvDefaults);
   if (event.target.matches("[data-filter]") && event.target.dataset.filter !== "search") {

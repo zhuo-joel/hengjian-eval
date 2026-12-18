@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS datasets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    metadata TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
 
@@ -169,6 +170,12 @@ class Database:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            dataset_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(datasets)").fetchall()
+            }
+            if "metadata" not in dataset_columns:
+                conn.execute("ALTER TABLE datasets ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+
             kvv_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(kvv_runs)").fetchall()
             }

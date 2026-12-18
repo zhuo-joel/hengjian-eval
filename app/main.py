@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, benchmarks
 from .config import BASE_DIR, DB_PATH, MAX_UPLOAD_BYTES, SEED_DEMO, STATIC_DIR
 from .db import Database, from_json, new_id, to_json, utcnow
 from .evaluator import model_config, start_evaluation
@@ -45,7 +45,7 @@ from .report import (
     summarize_results,
 )
 from .schemas import (
-    DatasetCreate, DatasetItemInput, KvvExternalResult, KvvRunCreate,
+    BenchmarkImport, DatasetCreate, DatasetItemInput, KvvExternalResult, KvvRunCreate,
     ModelCreate, ModelTestRequest, ModelUpdate, RunCreate,
 )
 from .seed import seed_demo
@@ -103,8 +103,8 @@ def insert_dataset(db: Database, payload: DatasetCreate) -> dict[str, Any]:
     now = utcnow()
     with db.transaction() as conn:
         conn.execute(
-            "INSERT INTO datasets (id, name, description, created_at) VALUES (?, ?, ?, ?)",
-            (dataset_id, payload.name.strip(), payload.description.strip(), now),
+            "INSERT INTO datasets (id, name, description, metadata, created_at) VALUES (?, ?, ?, ?, ?)",
+            (dataset_id, payload.name.strip(), payload.description.strip(), to_json(payload.metadata), now),
         )
         for position, item in enumerate(payload.items):
             conn.execute(
@@ -117,7 +117,8 @@ def insert_dataset(db: Database, payload: DatasetCreate) -> dict[str, Any]:
                     to_json(item.metadata), position,
                 ),
             )
-    return db.get("SELECT * FROM datasets WHERE id = ?", (dataset_id,)) or {}
+    row = db.get("SELECT * FROM datasets WHERE id = ?", (dataset_id,)) or {}
+    return {**row, "metadata": from_json(row.get("metadata"), {})}
 
 
 def parse_upload(content: bytes, filename: str) -> list[dict[str, Any]]:
@@ -409,13 +410,41 @@ def create_app(
             )
         raise HTTPException(400, "支持 html、md 或 json 格式")
 
+    @app.get("/api/benchmarks")
+    async def list_public_benchmarks():
+        return {"items": benchmarks.benchmark_list()}
+
+    @app.post("/api/benchmarks/{benchmark_id}/import", status_code=201)
+    async def import_public_benchmark(benchmark_id: str, payload: BenchmarkImport, request: Request):
+        spec = benchmarks.get_benchmark(benchmark_id)
+        if not spec:
+            raise HTTPException(404, "公开 Benchmark 不存在")
+        try:
+            rows, total = await benchmarks.fetch_rows(spec, count=payload.count, offset=payload.offset)
+            items = benchmarks.build_items(spec, rows, offset=payload.offset)
+        except (benchmarks.BenchmarkError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(502, f"公开数据下载或转换失败：{str(exc)[:500]}") from None
+        start = payload.offset + 1
+        end = payload.offset + len(items)
+        dataset = DatasetCreate(
+            name=payload.name.strip() or f"{spec.name} · {spec.split} · {start}-{end}",
+            description=spec.description,
+            items=items,
+            metadata=benchmarks.dataset_metadata(
+                spec, offset=payload.offset, count=len(items), total=total,
+            ),
+        )
+        return insert_dataset(get_db(request), dataset)
+
     @app.get("/api/datasets")
     async def list_datasets(request: Request):
         rows = get_db(request).query(
             """SELECT d.*, COUNT(i.id) AS item_count FROM datasets d
             LEFT JOIN dataset_items i ON d.id = i.dataset_id GROUP BY d.id ORDER BY d.created_at DESC"""
         )
-        return {"items": rows}
+        return {"items": [
+            {**row, "metadata": from_json(row.get("metadata"), {})} for row in rows
+        ]}
 
     @app.post("/api/datasets", status_code=201)
     async def create_dataset(payload: DatasetCreate, request: Request):
@@ -454,6 +483,7 @@ def create_app(
         )
         return {
             **row,
+            "metadata": from_json(row.get("metadata"), {}),
             "items": [
                 {**item, "expected_keywords": from_json(item["expected_keywords"], []),
                  "metadata": from_json(item["metadata"], {})}

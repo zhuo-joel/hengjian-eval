@@ -4,7 +4,7 @@ from typing import Any
 
 from .db import Database, from_json, new_id, to_json, utcnow
 from .kvv import kvv_gate_errors
-from .metrics import build_judge_prompt, combine_scores, deterministic_scores, parse_judge_response
+from .metrics import benchmark_scores, build_judge_prompt, combine_scores, deterministic_scores, parse_judge_response
 from .providers import ProviderError, chat_completion
 
 
@@ -84,14 +84,17 @@ async def execute_run(db: Database, run_id: str) -> None:
                 prompt_tokens += response.prompt_tokens
                 completion_tokens += response.completion_tokens
                 keywords = from_json(item.get("expected_keywords"), [])
+                metadata = from_json(item.get("metadata"), {})
                 scores = deterministic_scores(output, item["reference"], keywords, config.get("metrics", []))
+                if "benchmark" in config.get("metrics", []):
+                    scores.update(benchmark_scores(output, item["reference"], metadata))
 
                 if "llm_judge" in config.get("metrics", []) and judge:
                     try:
                         judge_response = await chat_completion(
                             judge,
                             [{"role": "user", "content": build_judge_prompt(
-                                {**item, "expected_keywords": keywords}, output
+                                {**item, "expected_keywords": keywords, "metadata": metadata}, output
                             )}],
                             temperature=0,
                             max_tokens=800,

@@ -160,6 +160,18 @@ tbody tr.clickable:hover { background: #fafaff; }
 .dataset-card p { height: 40px; margin: 0; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .dataset-meta { display: flex; gap: 14px; margin: 17px 0; color: var(--muted); font-size: 11px; }
 .dataset-card-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; border-top: 1px solid var(--line); }
+.benchmark-list { display: grid; gap: 10px; max-height: 460px; padding-right: 4px; overflow-y: auto; }
+.benchmark-option { display: flex; align-items: flex-start; gap: 12px; padding: 15px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); cursor: pointer; transition: .16s ease; }
+.benchmark-option:hover { border-color: #cbcde5; background: #fbfbff; }
+.benchmark-option:has(input:checked) { border-color: #aaaaf0; background: var(--primary-soft); box-shadow: inset 3px 0 var(--primary); }
+.benchmark-option > input { flex: 0 0 auto; margin-top: 4px; accent-color: var(--primary); }
+.benchmark-option-main { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.benchmark-option-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.benchmark-source { color: var(--primary); font-size: 11px; overflow-wrap: anywhere; }
+.benchmark-description { color: var(--muted); font-size: 12px; line-height: 1.65; }
+.benchmark-meta { color: var(--subtle); font-size: 11px; line-height: 1.55; }
+.benchmark-option > a { flex: 0 0 auto; width: 32px; height: 32px; }
+.benchmark-option > a svg { width: 15px; height: 15px; }
 
 .filter-bar { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .filter-bar .input, .filter-bar .select { min-height: 34px; width: auto; min-width: 140px; padding: 6px 10px; font-size: 12px; }
@@ -226,7 +238,7 @@ tbody tr.clickable:hover { background: #fafaff; }
 .check-card strong { display: block; font-size: 11px; }
 .check-card small { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .check-inline { display: flex; align-items: flex-start; gap: 8px; color: #3c465a; font-size: 12px; cursor: pointer; }
-.metric-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 9px; }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: 9px; }
 .metric-grid .check-card { display: block; }
 .metric-grid input { margin-right: 5px; }
 details.advanced { margin-top: 16px; border: 1px solid var(--line); border-radius: 9px; }

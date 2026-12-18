@@ -13,7 +13,14 @@ METRIC_NAMES = {
     "similarity": "参考相似度",
     "keywords": "要点覆盖",
     "exact": "完全匹配",
+    "benchmark": "Benchmark 专用评分",
     "llm_judge": "裁判评分",
+    "gsm8k_numeric": "GSM8K 数值答案",
+    "arc_choice": "ARC 选项准确率",
+    "halu_eval_label": "HaluEval 幻觉标签",
+    "ragbench_label": "RAGBench 相关性标签",
+    "hotpot_exact": "HotpotQA Exact Match",
+    "hotpot_f1": "HotpotQA unigram F1",
 }
 
 

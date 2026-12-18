@@ -28,6 +28,13 @@ class DatasetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=500)
     items: list[DatasetItemInput] = Field(min_length=1, max_length=2000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class BenchmarkImport(BaseModel):
+    count: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
+    name: str = Field(default="", max_length=100)
 
 
 class ModelCreate(BaseModel):
@@ -111,7 +118,7 @@ class RunCreate(BaseModel):
         default="你是一个严谨、乐于助人的中文助手。请准确、清晰地回答用户问题。",
         max_length=10_000,
     )
-    metrics: list[Literal["similarity", "keywords", "exact", "llm_judge"]] = Field(
+    metrics: list[Literal["similarity", "keywords", "exact", "benchmark", "llm_judge"]] = Field(
         default_factory=lambda: ["similarity", "keywords"]
     )
 
