@@ -29,7 +29,11 @@ from app.translator import (
     validate_translation,
 )
 from scripts.collect_benchmarks import register_dataset
-from scripts.translate_benchmarks import load_checkpoint
+from scripts.translate_benchmarks import (
+    RequestPacer,
+    is_rate_limit_error,
+    load_checkpoint,
+)
 
 
 GSM8K_ROW = {
@@ -576,3 +580,23 @@ def test_fetch_rows_parquet_rejects_gateway_html(monkeypatch):
     _install_mock_transport(monkeypatch, handler)
     with pytest.raises(benchmarks.BenchmarkError, match="有效的 Parquet"):
         asyncio.run(benchmarks.fetch_rows_parquet(BENCHMARKS["gsm8k"], count=1, offset=0))
+
+
+def test_rate_limit_detection_and_adaptive_pacer():
+    from app.providers import ProviderError
+
+    assert is_rate_limit_error(ProviderError("模型服务返回 HTTP 429：model RPM limit exceeded"))
+    assert not is_rate_limit_error(ProviderError("模型请求超时，请检查网络或增大超时时间"))
+
+    pacer = RequestPacer(50)
+    assert pacer.current_rpm == 50
+    for _ in range(5):
+        pacer.penalize()
+    assert pacer.current_rpm < 50
+    for _ in range(200):
+        pacer.reward()
+    assert pacer.current_rpm == 50
+    for _ in range(1000):
+        pacer.penalize()
+    assert pacer.current_rpm == 10
+    assert pacer.min_interval == pytest.approx(1.2)

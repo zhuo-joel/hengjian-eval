@@ -14,7 +14,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import random
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=100, help="每批调度条数，1-100")
     parser.add_argument("--retries", type=int, default=3, help="每条样本最多尝试次数，1-5")
     parser.add_argument("--reasoning-effort", choices=["low", "high", "max"], default="low", help="Kimi K3 推理强度；翻译默认 low，原始 API 默认 max")
+    parser.add_argument("--max-rpm", type=int, default=50, help="目标每分钟请求上限，1-600；运行时遇到 429 会自动降速")
     parser.add_argument("--timeout", type=int, default=600, help="单次翻译请求超时秒数，1-3600；长上下文默认600")
     parser.add_argument("--limit", type=int, default=None, help="每个数据集只处理前 N 条，用于真实冒烟验证")
     parser.add_argument("--register", action="store_true", help="完整 split 成功后注册为独立中文平台数据集")
@@ -113,29 +116,75 @@ def update_status(status: dict[str, Any], output_root: Path) -> None:
     atomic_json(output_root / "translation-status.json", status)
 
 
+class RequestPacer:
+    """跨并发任务共享的自适应请求节流器。
+
+    按固定最小间隔发射请求；遇到 429 时自动放慢间隔，成功后缓慢恢复到目标速率。
+    """
+
+    def __init__(self, max_rpm: int):
+        self.min_interval = 60.0 / max_rpm
+        self.max_interval = max(self.min_interval, 6.0)  # 最低不低于 10 RPM
+        self.interval = self.min_interval
+        self._lock = asyncio.Lock()
+        self._next_at = 0.0
+
+    @property
+    def current_rpm(self) -> int:
+        return int(round(60.0 / self.interval))
+
+    def penalize(self) -> None:
+        self.interval = min(self.max_interval, self.interval * 1.15)
+
+    def reward(self) -> None:
+        self.interval = max(self.min_interval, self.interval * 0.99)
+
+    async def wait(self) -> None:
+        async with self._lock:
+            now = time.monotonic()
+            if now < self._next_at:
+                await asyncio.sleep(self._next_at - now)
+                now = self._next_at
+            self._next_at = now + self.interval
+
+
+def is_rate_limit_error(exc: Exception) -> bool:
+    message = str(exc)
+    return "429" in message or "RPM" in message or "rate limit" in message.lower()
+
+
 async def translate_with_retries(
     config: dict[str, Any],
     item: dict[str, Any],
     model_id: str,
     retries: int,
     semaphore: asyncio.Semaphore,
+    pacer: RequestPacer,
 ) -> dict[str, Any]:
     source_row = int(item["metadata"]["source_row"])
     async with semaphore:
         for attempt in range(1, retries + 1):
+            await pacer.wait()
             try:
                 translated, response = await translate_item(
                     config, item, model_id=model_id, model_name=str(config.get("name") or model_id),
                 )
+                pacer.reward()
                 return {"source_row": source_row, "item": translated, "attempts": attempt}
             except Exception as exc:
+                if is_rate_limit_error(exc):
+                    pacer.penalize()
                 if attempt >= retries:
                     return {
                         "source_row": source_row,
                         "error": f"{type(exc).__name__}: {str(exc)[:500]}",
                         "attempts": attempt,
                     }
-                await asyncio.sleep(min(30, 2 ** attempt))
+                if is_rate_limit_error(exc):
+                    # 限流退避需要明显长于普通错误，避免重试立即再次触发 RPM。
+                    await asyncio.sleep(min(90.0, 15.0 * attempt) + random.uniform(0, 3))
+                else:
+                    await asyncio.sleep(min(30.0, 2.0 ** attempt) + random.uniform(0, 1))
     raise AssertionError("unreachable")
 
 
@@ -183,11 +232,12 @@ async def translate_benchmark(
     print(f"开始 {spec_id}：目标 {expected}，已完成 {len(completed)}，待处理 {len(pending)}", flush=True)
 
     semaphore = asyncio.Semaphore(args.concurrency)
+    pacer = RequestPacer(args.max_rpm)
     with checkpoint_path.open("a", encoding="utf-8") as checkpoint, failure_path.open("a", encoding="utf-8") as failures:
         for batch in batched(pending, args.batch_size):
             tasks = [
                 asyncio.create_task(translate_with_retries(
-                    config, item, args.model_id, args.retries, semaphore,
+                    config, item, args.model_id, args.retries, semaphore, pacer,
                 ))
                 for item in batch
             ]
@@ -210,6 +260,7 @@ async def translate_benchmark(
                 summary["completed"] = len(completed)
                 summary["failed_this_run"] = failed_this_run
                 summary["pending"] = expected - len(completed)
+                summary["current_rpm"] = pacer.current_rpm
                 if len(completed) % 10 == 0 or "item" not in result:
                     summary["estimated_cost_cny"] = estimated_cost(config, {
                         "prompt_tokens": summary["prompt_tokens"],
@@ -217,7 +268,7 @@ async def translate_benchmark(
                     })
                     update_status(status, args.output_root)
                     print(
-                        f"进度 {spec_id}：{len(completed)}/{expected}，本次失败 {failed_this_run}",
+                        f"进度 {spec_id}：{len(completed)}/{expected}，本次失败 {failed_this_run}，当前限速 {pacer.current_rpm} RPM",
                         flush=True,
                     )
 
@@ -300,6 +351,9 @@ async def main() -> int:
     if not 1 <= args.timeout <= 3600:
         print("错误：timeout 必须为1-3600秒", file=sys.stderr)
         return 2
+    if not 1 <= args.max_rpm <= 600:
+        print("错误：max-rpm 必须为1-600", file=sys.stderr)
+        return 2
     db = Database(DB_PATH)
     row = db.get("SELECT * FROM models WHERE id = ?", (args.model_id,))
     if not row:
@@ -326,6 +380,7 @@ async def main() -> int:
         "reasoning_effort": args.reasoning_effort,
         "concurrency": args.concurrency,
         "batch_size": args.batch_size,
+        "max_rpm": args.max_rpm,
         "started_at": now(),
         "current_benchmark": "",
         "datasets": {
