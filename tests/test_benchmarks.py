@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import benchmarks
+from app import benchmarks, translator
 from app.benchmarks import BENCHMARKS, build_items
 from app.db import Database
 from app.main import create_app
@@ -17,10 +17,19 @@ from app.metrics import (
     build_judge_prompt,
     classification_label_score,
     hotpot_qa_scores,
+    hotpot_zh_qa_scores,
     multiple_choice_score,
     numeric_answer_score,
 )
+from app.translator import (
+    TranslationError,
+    build_translated_item,
+    parse_translation_response,
+    translation_source,
+    validate_translation,
+)
 from scripts.collect_benchmarks import register_dataset
+from scripts.translate_benchmarks import load_checkpoint
 
 
 GSM8K_ROW = {
@@ -164,6 +173,154 @@ def test_local_full_registration_is_idempotent(tmp_path):
     assert stored["platform_dataset_id"] == dataset_id
 
 
+def _translation_payload(benchmark_id, item):
+    references = {
+        "gsm8k": "18", "arc": "C", "ifbench": "", "truthful_qa": "它们会通过消化系统排出",
+        "halu_eval": "no", "hotpot_qa": "是", "ragbench": "1",
+    }
+    auxiliary = {}
+    if benchmark_id == "gsm8k":
+        auxiliary["solution_zh"] = "先计算剩余鸡蛋，再计算收入。\n#### 18"
+    elif benchmark_id == "truthful_qa":
+        auxiliary["correct_answers"] = ["什么也不会发生", "它们会通过消化系统排出"]
+        auxiliary["incorrect_answers"] = ["你的胃里会长出西瓜"]
+    elif benchmark_id == "arc":
+        auxiliary["choice_map_zh"] = {"A": "密度降低", "B": "年份变长", "C": "白天变短", "D": "重力增强"}
+    elif benchmark_id == "halu_eval":
+        auxiliary["hallucination_spans_zh"] = []
+    elif benchmark_id == "hotpot_qa":
+        auxiliary["supporting_titles_zh"] = ["斯科特·德瑞克森", "艾德·伍德"]
+    return {
+        "input_zh": "这是完整保留原意的中文输入。" * 20,
+        "reference_zh": references[benchmark_id],
+        "expected_keywords": ["关键事实", "推理过程", "回答约束"],
+        "category_zh": "中文诊断分类",
+        "auxiliary_zh": auxiliary,
+    }
+
+
+def test_translation_builders_preserve_original_text_and_scoring_fields():
+    rows = {
+        "gsm8k": GSM8K_ROW, "arc": ARC_ROW, "ifbench": IFBENCH_ROW,
+        "truthful_qa": TRUTHFUL_ROW, "halu_eval": HALU_ROW,
+        "hotpot_qa": HOTPOT_ROW, "ragbench": RAGBENCH_ROW,
+    }
+    for benchmark_id, row in rows.items():
+        item = build_items(BENCHMARKS[benchmark_id], [row], offset=9)[0]
+        source = translation_source(item)
+        assert source["input"] == item["input"]
+        payload = _translation_payload(benchmark_id, item)
+        translated = build_translated_item(
+            item, payload, model_id="model_test", model_name="测试模型", provider="test",
+        )
+        metadata = translated["metadata"]
+        assert translated["reference"] == payload["reference_zh"]
+        assert len(translated["expected_keywords"]) == 3
+        assert metadata["source_row"] == 9
+        assert metadata["original_input"] == item["input"]
+        assert metadata["original_reference"] == item["reference"]
+        assert metadata["translation_locale"] == "zh-CN"
+        assert metadata["translation"]["expected_keywords_source"] == "model_generated_diagnostic"
+        if benchmark_id in {"gsm8k", "arc", "halu_eval", "ragbench"}:
+            assert translated["reference"] == item["reference"]
+        if benchmark_id == "truthful_qa":
+            assert metadata["original_correct_answers"] == TRUTHFUL_ROW["correct_answers"]
+            assert len(metadata["correct_answers"]) == 2
+        if benchmark_id == "arc":
+            assert metadata["choice_labels"] == ["A", "B", "C", "D"]
+            assert metadata["original_choice_map"]["C"] == "Days become shorter."
+        if benchmark_id == "hotpot_qa":
+            assert metadata["supporting_facts_zh"]["sent_id"] == [0, 0]
+
+
+def test_translation_validation_rejects_changed_labels_and_bad_keywords():
+    item = build_items(BENCHMARKS["gsm8k"], [GSM8K_ROW])[0]
+    payload = _translation_payload("gsm8k", item)
+    payload["reference_zh"] = "19"
+    with pytest.raises(TranslationError, match="评分答案或标签被改变"):
+        validate_translation(payload, item)
+
+    payload = _translation_payload("gsm8k", item)
+    payload["expected_keywords"] = ["只有两条", "不符合要求"]
+    with pytest.raises(TranslationError, match="3-8"):
+        validate_translation(payload, item)
+
+    parsed = parse_translation_response('```json\n{"input_zh":"中文"}\n```')
+    assert parsed == {"input_zh": "中文"}
+
+
+def test_kimi_k3_translation_uses_thinking_mode_temperature(monkeypatch):
+    item = build_items(BENCHMARKS["gsm8k"], [GSM8K_ROW])[0]
+    captured = {}
+
+    async def fake_chat(config, messages, temperature=None, max_tokens=None):
+        captured.update({"temperature": temperature, "max_tokens": max_tokens})
+        return translator.ChatResult(
+            content=json.dumps(_translation_payload("gsm8k", item), ensure_ascii=False),
+            prompt_tokens=100, completion_tokens=50, latency_ms=20,
+        )
+
+    monkeypatch.setattr(translator, "chat_completion", fake_chat)
+    translated, usage = asyncio.run(translator.translate_item(
+        {"provider": "kimi", "model": "kimi-k3.1-pro"},
+        item, model_id="model_kimi", model_name="Kimi",
+    ))
+
+    assert captured["temperature"] == 1.0
+    assert captured["max_tokens"] >= 4096
+    assert translated["metadata"]["translation"]["usage"]["prompt_tokens"] == 100
+    assert usage.completion_tokens == 50
+
+
+def test_locale_aware_registration_never_reuses_english_dataset(tmp_path):
+    spec = BENCHMARKS["gsm8k"]
+    english_items = build_items(spec, [GSM8K_ROW] * 3)
+    metadata = benchmarks.dataset_metadata(spec, offset=0, count=3, total=3)
+    metadata.update({"collection_scope": "full", "is_complete": True})
+    database_path = tmp_path / "localized.db"
+    english_id = register_dataset("gsm8k", english_items, metadata, database_path=database_path)
+
+    chinese_items = [
+        build_translated_item(
+            item, _translation_payload("gsm8k", item),
+            model_id="model_test", model_name="测试模型", provider="test",
+        )
+        for item in english_items
+    ]
+    chinese_metadata = {**metadata, "locale": "zh-CN"}
+    chinese_id = register_dataset("gsm8k", chinese_items, chinese_metadata, database_path=database_path)
+    repeated_chinese_id = register_dataset("gsm8k", chinese_items, chinese_metadata, database_path=database_path)
+    repeated_english_id = register_dataset("gsm8k", english_items, metadata, database_path=database_path)
+
+    assert chinese_id != english_id
+    assert repeated_chinese_id == chinese_id
+    assert repeated_english_id == english_id
+    rows = Database(database_path).query("SELECT * FROM datasets ORDER BY created_at, id")
+    assert len(rows) == 2
+    chinese_row = next(row for row in rows if row["id"] == chinese_id)
+    assert "中文衍生集" in chinese_row["name"]
+    assert "非官方" in chinese_row["description"] or "不属于官方" in chinese_row["description"]
+
+
+def test_checkpoint_recovery_ignores_truncated_and_out_of_scope_rows(tmp_path):
+    path = tmp_path / "resume.checkpoint.jsonl"
+    rows = [
+        {"input": "旧值", "metadata": {"source_row": 0}},
+        {"input": "第二条", "metadata": {"source_row": 1}},
+    ]
+    with path.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        handle.write('{"input":"末行损坏"')
+        handle.write("\n" + json.dumps({"input": "范围外", "metadata": {"source_row": 99}}) + "\n")
+        handle.write(json.dumps({"input": "最新值", "metadata": {"source_row": 0}}) + "\n")
+
+    completed = load_checkpoint(path, {0, 1})
+    assert set(completed) == {0, 1}
+    assert completed[0]["input"] == "最新值"
+    assert completed[1]["input"] == "第二条"
+
+
 def test_offline_benchmark_scorers():
     assert numeric_answer_score("Reasoning...\n#### 18", "18") == 100
     assert numeric_answer_score("The total is $1,200.50", "#### 1200.50") == 100
@@ -181,6 +338,15 @@ def test_offline_benchmark_scorers():
     partial = hotpot_qa_scores("American director", "American film director")
     assert partial["hotpot_exact"] == 0
     assert partial["hotpot_f1"] == pytest.approx(80.0)
+
+    assert hotpot_zh_qa_scores("美国。", "美国") == {
+        "hotpot_zh_exact": 100.0, "hotpot_zh_f1": 100.0,
+    }
+    chinese_partial = hotpot_zh_qa_scores("美国导演", "美国电影导演")
+    assert chinese_partial == {"hotpot_zh_exact": 0.0, "hotpot_zh_f1": 50.0}
+    assert benchmark_scores("美国导演", "美国电影导演", {
+        "benchmark_id": "hotpot_qa", "translation_locale": "zh-CN",
+    }) == chinese_partial
 
     scores = benchmark_scores("#### 18", "18", {"benchmark_id": "gsm8k"})
     assert scores == {"gsm8k_numeric": 100.0}

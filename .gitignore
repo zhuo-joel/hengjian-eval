@@ -7,6 +7,7 @@ data/*.db
 data/*.db-*
 data/kvv/
 data/benchmarks/
+data/benchmarks_zh/
 .tmp/
 third_party/
 .DS_Store

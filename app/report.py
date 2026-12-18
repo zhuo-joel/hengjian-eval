@@ -21,6 +21,8 @@ METRIC_NAMES = {
     "ragbench_label": "RAGBench 相关性标签",
     "hotpot_exact": "HotpotQA Exact Match",
     "hotpot_f1": "HotpotQA unigram F1",
+    "hotpot_zh_exact": "HotpotQA 中文 Exact Match",
+    "hotpot_zh_f1": "HotpotQA 中文字符二元组 F1",
 }
 
 

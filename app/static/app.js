@@ -32,6 +32,7 @@ const METRIC_NAMES = {
   similarity: "参考相似度", keywords: "要点覆盖", exact: "完全匹配", benchmark: "Benchmark 专用", llm_judge: "裁判评分",
   gsm8k_numeric: "GSM8K 数值答案", arc_choice: "ARC 选项准确率", halu_eval_label: "HaluEval 标签",
   ragbench_label: "RAGBench 标签", hotpot_exact: "HotpotQA EM", hotpot_f1: "HotpotQA F1",
+  hotpot_zh_exact: "HotpotQA 中文 EM", hotpot_zh_f1: "HotpotQA 中文字符 F1",
 };
 const STATUS = {
   pending: ["等待执行", "warning"], running: ["正在评测", "primary running"],
@@ -208,7 +209,9 @@ function renderDatasets() {
   const cards = state.datasets.map(dataset => {
     const isBenchmark = Boolean(dataset.metadata?.benchmark_id);
     const isFull = dataset.metadata?.collection_scope === "full";
-    return `<article class="dataset-card"><div class="dataset-icon">${icon("dataset")}</div><h3>${esc(dataset.name)}</h3><p>${esc(dataset.description || "暂无数据集描述")}</p><div class="dataset-meta"><span>${fmtNumber(dataset.item_count)} 条样本</span><span>${isBenchmark ? `${esc(dataset.metadata.source_split)} · ${isFull ? "全量" : `${esc(dataset.metadata.source_offset)} 起`}` : fmtDate(dataset.created_at)}</span></div><div class="dataset-card-foot"><span class="badge ${isBenchmark ? "success" : "primary"}">${isFull ? "全量 Benchmark" : isBenchmark ? "公开 Benchmark" : "评测就绪"}</span><button class="text-button" data-action="view-dataset" data-id="${esc(dataset.id)}">查看样本 ${icon("arrow")}</button></div></article>`;
+    const isChinese = dataset.metadata?.locale === "zh-CN";
+    const benchmarkBadge = isChinese ? (isFull ? "中文全量 Benchmark" : "中文衍生 Benchmark") : (isFull ? "全量 Benchmark" : "公开 Benchmark");
+    return `<article class="dataset-card"><div class="dataset-icon">${icon("dataset")}</div><h3>${esc(dataset.name)}</h3><p>${esc(dataset.description || "暂无数据集描述")}</p><div class="dataset-meta"><span>${fmtNumber(dataset.item_count)} 条样本</span><span>${isBenchmark ? `${esc(dataset.metadata.source_split)} · ${isChinese ? "中文 · " : ""}${isFull ? "全量" : `${esc(dataset.metadata.source_offset)} 起`}` : fmtDate(dataset.created_at)}</span></div><div class="dataset-card-foot"><span class="badge ${isBenchmark ? "success" : "primary"}">${isBenchmark ? benchmarkBadge : "评测就绪"}</span><button class="text-button" data-action="view-dataset" data-id="${esc(dataset.id)}">查看样本 ${icon("arrow")}</button></div></article>`;
   }).join("");
   main.innerHTML = `<div class="page-head"><div><h1>数据集</h1><p>管理业务回归样本，也可按官方 split 导入公开 Benchmark，保留来源、许可证与评分口径。</p></div><div class="page-actions"><button class="button" data-action="browse-benchmarks">${icon("download")}公开 Benchmark</button><button class="button primary" data-action="add-dataset">${icon("plus")}新建数据集</button></div></div>${state.datasets.length ? `<div class="dataset-grid">${cards}</div>` : emptyState("还没有数据集", "通过 JSON 手工录入、上传文件，或从 7 个公开 Benchmark 按需导入。", '<button class="button" data-action="browse-benchmarks">浏览公开 Benchmark</button><button class="button primary" data-action="add-dataset">创建数据集</button>')}`;
 }
@@ -354,7 +357,7 @@ async function openDataset(id, offset = 0) {
   try {
     const data = await api(`/api/datasets/${encodeURIComponent(id)}?offset=${offset}&limit=100`);
     const rows = data.items.map((item, index) => `<tr><td class="muted">${data.offset + index + 1}</td><td><span class="badge">${esc(item.category)}</span></td><td style="min-width:280px;white-space:pre-wrap">${esc(item.input)}</td><td style="min-width:250px;white-space:pre-wrap">${esc(item.reference || "—")}</td><td>${item.expected_keywords.map(word => `<span class="keyword">${esc(word)}</span>`).join("") || "—"}</td></tr>`).join("");
-    const provenance = data.metadata?.benchmark_id ? `<div class="info-box" style="margin-bottom:12px"><strong>${esc(data.metadata.source_dataset)}</strong> · ${esc(data.metadata.source_config)} · ${esc(data.metadata.source_split)} · offset ${esc(data.metadata.source_offset)}<br>评分口径：${esc(data.metadata.score_scope)} · 许可：${esc(data.metadata.license)} · <a href="${esc(data.metadata.source_url)}" target="_blank" rel="noreferrer" class="text-button">查看上游来源</a></div>` : "";
+    const provenance = data.metadata?.benchmark_id ? `<div class="info-box" style="margin-bottom:12px"><strong>${esc(data.metadata.source_dataset)}</strong> · ${esc(data.metadata.source_config)} · ${esc(data.metadata.source_split)} · offset ${esc(data.metadata.source_offset)}${data.metadata.locale === "zh-CN" ? "<br><strong>中文机器翻译衍生集：</strong>期望要点为模型生成的诊断标注，非上游官方标注，成绩不可与官方英文榜单混称。" : ""}<br>评分口径：${esc(data.metadata.score_scope)} · 许可：${esc(data.metadata.license)} · <a href="${esc(data.metadata.source_url)}" target="_blank" rel="noreferrer" class="text-button">查看上游来源</a></div>` : "";
     const page = Math.floor(data.offset / data.limit) + 1;
     const pageCount = Math.max(1, Math.ceil(data.item_count / data.limit));
     const rangeStart = data.items.length ? data.offset + 1 : 0;

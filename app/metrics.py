@@ -120,6 +120,8 @@ def benchmark_scores(
     if benchmark_id == "ragbench":
         return {"ragbench_label": classification_label_score(output, reference, "binary")}
     if benchmark_id == "hotpot_qa":
+        if metadata.get("translation_locale") == "zh-CN":
+            return hotpot_zh_qa_scores(output, reference)
         return hotpot_qa_scores(output, reference)
     return {}
 
@@ -131,6 +133,25 @@ def _ngrams(text: str, size: int = 2) -> Counter:
     if len(value) < size:
         return Counter({value: 1})
     return Counter(value[index:index + size] for index in range(len(value) - size + 1))
+
+
+def hotpot_zh_qa_scores(output: str, reference: str) -> dict[str, float]:
+    """中文衍生集使用归一化 EM 与字符二元组 F1，不套用英文空格分词。"""
+    expected = normalize(reference)
+    actual = normalize(output)
+    exact = 100.0 if actual == expected else 0.0
+    if not actual or not expected:
+        return {"hotpot_zh_exact": exact, "hotpot_zh_f1": 100.0 if actual == expected else 0.0}
+    expected_ngrams = _ngrams(reference)
+    actual_ngrams = _ngrams(output)
+    overlap = sum((expected_ngrams & actual_ngrams).values())
+    if not overlap:
+        f1 = 0.0
+    else:
+        precision = overlap / sum(actual_ngrams.values())
+        recall = overlap / sum(expected_ngrams.values())
+        f1 = 2 * precision * recall / (precision + recall)
+    return {"hotpot_zh_exact": exact, "hotpot_zh_f1": round(f1 * 100, 2)}
 
 
 def reference_similarity(output: str, reference: str) -> float | None:

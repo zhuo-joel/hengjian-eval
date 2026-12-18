@@ -68,6 +68,7 @@ def register_dataset(
     db.init()
     expected_count = int(metadata["imported_count"])
     scope = metadata.get("collection_scope") or "window"
+    locale = metadata.get("locale") or "en-US"
     for row in db.query("SELECT * FROM datasets"):
         try:
             existing = json.loads(row["metadata"])
@@ -79,6 +80,7 @@ def register_dataset(
             and existing.get("source_offset") == metadata["source_offset"]
             and existing.get("imported_count") == expected_count
             and (existing.get("collection_scope") or "window") == scope
+            and (existing.get("locale") or "en-US") == locale
         )
         if same_source and db.scalar(
             "SELECT COUNT(*) FROM dataset_items WHERE dataset_id = ?", (row["id"],),
@@ -88,8 +90,11 @@ def register_dataset(
     dataset_id = new_id("ds")
     registered_metadata = {**metadata, "platform_dataset_id": dataset_id, "registered_locally": True}
     count_label = f"全量 {expected_count}" if scope == "full" else f"{metadata['source_offset'] + 1}-{metadata['source_offset'] + expected_count}"
-    name = f"{spec.name} · {spec.split} · {count_label}"
+    locale_label = "中文衍生集" if locale == "zh-CN" else "英文原版"
+    name = f"{spec.name} · {locale_label} · {spec.split} · {count_label}"
     description = spec.description + (f" 完整官方 split，共 {expected_count} 条。" if scope == "full" else "")
+    if locale == "zh-CN":
+        description += " 由机器翻译为简体中文并生成诊断期望要点；保留英文原文与评分标签，不属于官方中文 Benchmark。"
     with db.transaction() as conn:
         conn.execute(
             "INSERT INTO datasets (id, name, description, metadata, created_at) VALUES (?, ?, ?, ?, ?)",

@@ -206,7 +206,8 @@ async def chat_completion(
 
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT_SECONDS, follow_redirects=True) as client:
+        timeout = float(config.get("timeout_seconds") or PROVIDER_TIMEOUT_SECONDS)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             response = await client.post(url, headers=headers, json=payload)
     except httpx.TimeoutException:
         raise ProviderError("模型请求超时，请检查网络或增大超时时间") from None
