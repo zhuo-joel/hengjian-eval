@@ -207,7 +207,8 @@ function renderModels() {
 function renderDatasets() {
   const cards = state.datasets.map(dataset => {
     const isBenchmark = Boolean(dataset.metadata?.benchmark_id);
-    return `<article class="dataset-card"><div class="dataset-icon">${icon("dataset")}</div><h3>${esc(dataset.name)}</h3><p>${esc(dataset.description || "暂无数据集描述")}</p><div class="dataset-meta"><span>${dataset.item_count} 条样本</span><span>${isBenchmark ? `${esc(dataset.metadata.source_split)} · ${esc(dataset.metadata.source_offset)} 起` : fmtDate(dataset.created_at)}</span></div><div class="dataset-card-foot"><span class="badge ${isBenchmark ? "success" : "primary"}">${isBenchmark ? "公开 Benchmark" : "评测就绪"}</span><button class="text-button" data-action="view-dataset" data-id="${esc(dataset.id)}">查看样本 ${icon("arrow")}</button></div></article>`;
+    const isFull = dataset.metadata?.collection_scope === "full";
+    return `<article class="dataset-card"><div class="dataset-icon">${icon("dataset")}</div><h3>${esc(dataset.name)}</h3><p>${esc(dataset.description || "暂无数据集描述")}</p><div class="dataset-meta"><span>${fmtNumber(dataset.item_count)} 条样本</span><span>${isBenchmark ? `${esc(dataset.metadata.source_split)} · ${isFull ? "全量" : `${esc(dataset.metadata.source_offset)} 起`}` : fmtDate(dataset.created_at)}</span></div><div class="dataset-card-foot"><span class="badge ${isBenchmark ? "success" : "primary"}">${isFull ? "全量 Benchmark" : isBenchmark ? "公开 Benchmark" : "评测就绪"}</span><button class="text-button" data-action="view-dataset" data-id="${esc(dataset.id)}">查看样本 ${icon("arrow")}</button></div></article>`;
   }).join("");
   main.innerHTML = `<div class="page-head"><div><h1>数据集</h1><p>管理业务回归样本，也可按官方 split 导入公开 Benchmark，保留来源、许可证与评分口径。</p></div><div class="page-actions"><button class="button" data-action="browse-benchmarks">${icon("download")}公开 Benchmark</button><button class="button primary" data-action="add-dataset">${icon("plus")}新建数据集</button></div></div>${state.datasets.length ? `<div class="dataset-grid">${cards}</div>` : emptyState("还没有数据集", "通过 JSON 手工录入、上传文件，或从 7 个公开 Benchmark 按需导入。", '<button class="button" data-action="browse-benchmarks">浏览公开 Benchmark</button><button class="button primary" data-action="add-dataset">创建数据集</button>')}`;
 }
@@ -348,13 +349,19 @@ async function openBenchmarkModal() {
   } catch (error) { toast(error.message, "error"); closeModal(); }
 }
 
-async function openDataset(id) {
+async function openDataset(id, offset = 0) {
   openModal(`${modalHeader("数据集详情", "正在读取样本…")}<div class="modal-body">${pageLoading()}</div>`, "xlarge");
   try {
-    const data = await api(`/api/datasets/${encodeURIComponent(id)}`);
-    const rows = data.items.map((item, index) => `<tr><td class="muted">${index + 1}</td><td><span class="badge">${esc(item.category)}</span></td><td style="min-width:280px;white-space:pre-wrap">${esc(item.input)}</td><td style="min-width:250px;white-space:pre-wrap">${esc(item.reference || "—")}</td><td>${item.expected_keywords.map(word => `<span class="keyword">${esc(word)}</span>`).join("") || "—"}</td></tr>`).join("");
+    const data = await api(`/api/datasets/${encodeURIComponent(id)}?offset=${offset}&limit=100`);
+    const rows = data.items.map((item, index) => `<tr><td class="muted">${data.offset + index + 1}</td><td><span class="badge">${esc(item.category)}</span></td><td style="min-width:280px;white-space:pre-wrap">${esc(item.input)}</td><td style="min-width:250px;white-space:pre-wrap">${esc(item.reference || "—")}</td><td>${item.expected_keywords.map(word => `<span class="keyword">${esc(word)}</span>`).join("") || "—"}</td></tr>`).join("");
     const provenance = data.metadata?.benchmark_id ? `<div class="info-box" style="margin-bottom:12px"><strong>${esc(data.metadata.source_dataset)}</strong> · ${esc(data.metadata.source_config)} · ${esc(data.metadata.source_split)} · offset ${esc(data.metadata.source_offset)}<br>评分口径：${esc(data.metadata.score_scope)} · 许可：${esc(data.metadata.license)} · <a href="${esc(data.metadata.source_url)}" target="_blank" rel="noreferrer" class="text-button">查看上游来源</a></div>` : "";
-    modalRoot.querySelector(".modal").innerHTML = `${modalHeader(data.name, data.description)}<div class="modal-body">${provenance}<div class="info-box" style="margin-bottom:16px">共 ${data.items.length} 条样本。参考答案用于相似度和完全匹配评分，期望要点用于关键词覆盖评分。</div><div class="table-wrap"><table><thead><tr><th>#</th><th>分类</th><th>输入</th><th>参考答案</th><th>期望要点</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="modal-foot"><button class="button" data-action="close-modal">关闭</button><button class="button primary" data-action="new-run">用此数据集评测</button></div>`;
+    const page = Math.floor(data.offset / data.limit) + 1;
+    const pageCount = Math.max(1, Math.ceil(data.item_count / data.limit));
+    const rangeStart = data.items.length ? data.offset + 1 : 0;
+    const rangeEnd = data.offset + data.items.length;
+    const previousOffset = Math.max(0, data.offset - data.limit);
+    const nextOffset = data.offset + data.items.length;
+    modalRoot.querySelector(".modal").innerHTML = `${modalHeader(data.name, data.description)}<div class="modal-body">${provenance}<div class="info-box" style="margin-bottom:16px">共 ${fmtNumber(data.item_count)} 条样本，每页 ${data.limit} 条分页加载。参考答案用于相似度和完全匹配评分，期望要点用于关键词覆盖评分。</div><div class="table-wrap"><table><thead><tr><th>#</th><th>分类</th><th>输入</th><th>参考答案</th><th>期望要点</th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="modal-foot"><span class="foot-note">${fmtNumber(rangeStart)}–${fmtNumber(rangeEnd)} / ${fmtNumber(data.item_count)} 条 · 第 ${page} / ${pageCount} 页</span><button class="button small" data-action="dataset-page" data-id="${esc(id)}" data-offset="${previousOffset}" ${data.offset === 0 ? "disabled" : ""}>上一页</button><button class="button small" data-action="dataset-page" data-id="${esc(id)}" data-offset="${nextOffset}" ${data.has_more ? "" : "disabled"}>下一页</button><button class="button" data-action="close-modal">关闭</button><button class="button primary" data-action="new-run">用此数据集评测</button></div>`;
   } catch (error) { toast(error.message, "error"); closeModal(); }
 }
 
@@ -710,6 +717,7 @@ document.addEventListener("click", async event => {
   if (action === "add-dataset") openDatasetModal();
   if (action === "browse-benchmarks") await openBenchmarkModal();
   if (action === "view-dataset") openDataset(target.dataset.id);
+  if (action === "dataset-page") await openDataset(target.dataset.id, Number(target.dataset.offset || 0));
   if (action === "dataset-mode") {
     modalRoot.querySelectorAll("[data-action='dataset-mode']").forEach(button => button.classList.toggle("active", button === target));
     modalRoot.querySelectorAll("[data-panel]").forEach(panel => { panel.hidden = panel.dataset.panel !== target.dataset.mode; });

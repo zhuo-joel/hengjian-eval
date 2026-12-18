@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import time
 from dataclasses import replace
 
@@ -19,6 +20,7 @@ from app.metrics import (
     multiple_choice_score,
     numeric_answer_score,
 )
+from scripts.collect_benchmarks import register_dataset
 
 
 GSM8K_ROW = {
@@ -119,6 +121,47 @@ def test_transformers_preserve_source_and_construct_expected_answers():
     assert "American filmmaker" in hotpot["input"]
     ifbench = build_items(BENCHMARKS["ifbench"], [IFBENCH_ROW])[0]
     assert ifbench["metadata"]["kwargs"] == [{"keyword1": "nebula"}]
+
+
+def test_dataset_detail_paginates_large_collections(client):
+    created = client.post("/api/datasets", json={
+        "name": "分页测试",
+        "items": [{"input": f"问题 {index}", "reference": str(index)} for index in range(3)],
+    })
+    assert created.status_code == 201
+    dataset_id = created.json()["id"]
+
+    first = client.get(f"/api/datasets/{dataset_id}?offset=0&limit=2")
+    assert first.status_code == 200
+    assert first.json()["item_count"] == 3
+    assert first.json()["has_more"] is True
+    assert [item["input"] for item in first.json()["items"]] == ["问题 0", "问题 1"]
+
+    second = client.get(f"/api/datasets/{dataset_id}?offset=2&limit=2")
+    assert second.status_code == 200
+    assert second.json()["has_more"] is False
+    assert [item["input"] for item in second.json()["items"]] == ["问题 2"]
+    assert client.get(f"/api/datasets/{dataset_id}?limit=501").status_code == 422
+
+
+def test_local_full_registration_is_idempotent(tmp_path):
+    spec = BENCHMARKS["gsm8k"]
+    items = build_items(spec, [GSM8K_ROW] * 3)
+    metadata = benchmarks.dataset_metadata(spec, offset=0, count=3, total=3)
+    metadata.update({"collection_scope": "full", "is_complete": True})
+    database_path = tmp_path / "registered.db"
+
+    dataset_id = register_dataset("gsm8k", iter(items), metadata, database_path=database_path)
+    repeated_id = register_dataset("gsm8k", iter(items), metadata, database_path=database_path)
+
+    assert repeated_id == dataset_id
+    db = Database(database_path)
+    assert db.scalar("SELECT COUNT(*) FROM dataset_items WHERE dataset_id = ?", (dataset_id,)) == 3
+    rows = db.query("SELECT * FROM datasets")
+    assert len(rows) == 1
+    stored = json.loads(rows[0]["metadata"])
+    assert stored["collection_scope"] == "full"
+    assert stored["platform_dataset_id"] == dataset_id
 
 
 def test_offline_benchmark_scorers():

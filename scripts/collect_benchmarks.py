@@ -6,7 +6,7 @@
     python scripts/collect_benchmarks.py --benchmark gsm8k --count 50
     python scripts/collect_benchmarks.py --benchmark all --count 20 --offset 0
     python scripts/collect_benchmarks.py --benchmark all --count 50 --backend parquet
-    python scripts/collect_benchmarks.py --benchmark all --all-rows --backend parquet
+    python scripts/collect_benchmarks.py --benchmark all --all-rows --backend parquet --register
 
 --all-rows 读取完整官方 split，仅供本地收集，不受在线导入单次条数限制。
 默认 auto 优先通过 HF_ENDPOINT（默认 hf-mirror.com）读取 Parquet，失败再回退
@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,7 +35,8 @@ from app.benchmarks import (  # noqa: E402
     fetch_all_rows_parquet,
     fetch_rows,
 )
-from app.db import to_json  # noqa: E402
+from app.config import DB_PATH  # noqa: E402
+from app.db import Database, new_id, to_json, utcnow  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,8 +50,70 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default=None, help="可选的 Dataset Server 兼容服务地址，强制走 rows")
     parser.add_argument("--backend", choices=["auto", "parquet", "rows"], default=None, help="下载通道，默认读取 HF_DOWNLOAD_BACKEND 或 auto")
     parser.add_argument("--endpoint", default=None, help="Parquet 镜像地址，默认读取 HF_ENDPOINT 或 hf-mirror.com")
+    parser.add_argument("--register", action="store_true", help="收集后注册到平台 SQLite；相同窗口或全量数据集不会重复注册")
     parser.add_argument("--list", action="store_true", help="只列出可用数据集")
     return parser.parse_args()
+
+
+def register_dataset(
+    spec_id: str,
+    items: Iterable[dict],
+    metadata: dict,
+    *,
+    database_path: Path | None = None,
+) -> str:
+    """将已收集样本批量写入平台 SQLite；相同来源范围重复执行时直接复用。"""
+    spec = BENCHMARKS[spec_id]
+    db = Database(database_path or DB_PATH)
+    db.init()
+    expected_count = int(metadata["imported_count"])
+    scope = metadata.get("collection_scope") or "window"
+    for row in db.query("SELECT * FROM datasets"):
+        try:
+            existing = json.loads(row["metadata"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        same_source = (
+            existing.get("benchmark_id") == spec_id
+            and existing.get("source_split") == metadata["source_split"]
+            and existing.get("source_offset") == metadata["source_offset"]
+            and existing.get("imported_count") == expected_count
+            and (existing.get("collection_scope") or "window") == scope
+        )
+        if same_source and db.scalar(
+            "SELECT COUNT(*) FROM dataset_items WHERE dataset_id = ?", (row["id"],),
+        ) == expected_count:
+            return row["id"]
+
+    dataset_id = new_id("ds")
+    registered_metadata = {**metadata, "platform_dataset_id": dataset_id, "registered_locally": True}
+    count_label = f"全量 {expected_count}" if scope == "full" else f"{metadata['source_offset'] + 1}-{metadata['source_offset'] + expected_count}"
+    name = f"{spec.name} · {spec.split} · {count_label}"
+    description = spec.description + (f" 完整官方 split，共 {expected_count} 条。" if scope == "full" else "")
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO datasets (id, name, description, metadata, created_at) VALUES (?, ?, ?, ?, ?)",
+            (dataset_id, name, description, to_json(registered_metadata), utcnow()),
+        )
+        conn.executemany(
+            """INSERT INTO dataset_items
+            (id, dataset_id, input, reference, expected_keywords, category, metadata, position)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                (
+                    new_id("item"), dataset_id, item["input"], item.get("reference") or "",
+                    to_json(item.get("expected_keywords") or []),
+                    str(item.get("category") or "默认")[:50], to_json(item.get("metadata") or {}), position,
+                )
+                for position, item in enumerate(items)
+            ),
+        )
+        actual_count = conn.execute(
+            "SELECT COUNT(*) FROM dataset_items WHERE dataset_id = ?", (dataset_id,),
+        ).fetchone()[0]
+        if actual_count != expected_count:
+            raise ValueError(f"注册条数不一致：预期 {expected_count}，实际 {actual_count}")
+    return dataset_id
 
 
 async def collect_one(spec_id: str, args: argparse.Namespace) -> dict:
@@ -81,12 +145,17 @@ async def collect_one(spec_id: str, args: argparse.Namespace) -> dict:
     with data_path.open("w", encoding="utf-8") as handle:
         for item in items:
             handle.write(f"{to_json(item)}\n")
+    dataset_id = register_dataset(spec.id, items, metadata) if args.register else None
+    if dataset_id:
+        metadata["platform_dataset_id"] = dataset_id
+        metadata["registered_locally"] = True
     manifest_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {
         "benchmark": spec.id,
         "items": len(items),
         "split": spec.split,
         "offset": args.offset,
+        "dataset_id": dataset_id,
         "data": str(data_path),
         "manifest": str(manifest_path),
     }

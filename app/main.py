@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -473,17 +473,28 @@ def create_app(
         return insert_dataset(get_db(request), payload)
 
     @app.get("/api/datasets/{dataset_id}")
-    async def dataset_detail(dataset_id: str, request: Request):
+    async def dataset_detail(
+        dataset_id: str,
+        request: Request,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=500),
+    ):
         db = get_db(request)
         row = db.get("SELECT * FROM datasets WHERE id = ?", (dataset_id,))
         if not row:
             raise HTTPException(404, "数据集不存在")
+        item_count = db.scalar("SELECT COUNT(*) FROM dataset_items WHERE dataset_id = ?", (dataset_id,))
         items = db.query(
-            "SELECT * FROM dataset_items WHERE dataset_id = ? ORDER BY position, id", (dataset_id,),
+            "SELECT * FROM dataset_items WHERE dataset_id = ? ORDER BY position, id LIMIT ? OFFSET ?",
+            (dataset_id, limit, offset),
         )
         return {
             **row,
             "metadata": from_json(row.get("metadata"), {}),
+            "item_count": item_count,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(items) < item_count,
             "items": [
                 {**item, "expected_keywords": from_json(item["expected_keywords"], []),
                  "metadata": from_json(item["metadata"], {})}
