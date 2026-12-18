@@ -183,6 +183,7 @@ def build_translated_item(
     model_name: str,
     provider: str,
     usage: ChatResult | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     payload = validate_translation(payload, item)
     metadata = dict(_metadata(item))
@@ -202,6 +203,8 @@ def build_translated_item(
         "machine_generated": True,
         "expected_keywords_source": "model_generated_diagnostic",
     }
+    if reasoning_effort:
+        metadata["translation"]["reasoning_effort"] = reasoning_effort
     if usage:
         metadata["translation"]["usage"] = {
             "prompt_tokens": usage.prompt_tokens,
@@ -248,13 +251,21 @@ async def translate_item(
     source_chars = len(json.dumps(source, ensure_ascii=False))
     model = str(config.get("model") or model_id)
     is_kimi_k3 = config.get("provider") == "kimi" and model.startswith("kimi-k3")
-    # Kimi K3 思考模式只接受 temperature=1，且推理与最终 JSON 共用输出预算。
+    # Kimi K3 始终思考，翻译任务默认 low，避免原始 API 的 max 造成高延迟。
+    reasoning_effort = str(config.get("reasoning_effort") or "low") if is_kimi_k3 else None
+    request_config = dict(config)
+    if is_kimi_k3:
+        request_config["extra_body"] = {
+            **(config.get("extra_body") or {}),
+            "reasoning_effort": reasoning_effort,
+        }
+    # 思考模式只接受 temperature=1，且推理与最终 JSON 共用输出预算。
     temperature = 1.0 if is_kimi_k3 else 0.1
     minimum_tokens = 4_096 if is_kimi_k3 else 768
     reasoning_reserve = 2_048 if is_kimi_k3 else 512
     token_cap = 16_384 if is_kimi_k3 else 12_288
     response = await chat_completion(
-        config,
+        request_config,
         [{"role": "user", "content": build_translation_prompt(item)}],
         temperature=temperature,
         max_tokens=min(token_cap, max(minimum_tokens, source_chars + reasoning_reserve)),
@@ -267,5 +278,6 @@ async def translate_item(
         model_name=str(config.get("model") or model_id),
         provider=str(config.get("provider") or "unknown"),
         usage=response,
+        reasoning_effort=reasoning_effort,
     )
     return translated, response

@@ -254,7 +254,10 @@ def test_kimi_k3_translation_uses_thinking_mode_temperature(monkeypatch):
     captured = {}
 
     async def fake_chat(config, messages, temperature=None, max_tokens=None):
-        captured.update({"temperature": temperature, "max_tokens": max_tokens})
+        captured.update({
+            "temperature": temperature, "max_tokens": max_tokens,
+            "reasoning_effort": (config.get("extra_body") or {}).get("reasoning_effort"),
+        })
         return translator.ChatResult(
             content=json.dumps(_translation_payload("gsm8k", item), ensure_ascii=False),
             prompt_tokens=100, completion_tokens=50, latency_ms=20,
@@ -268,6 +271,8 @@ def test_kimi_k3_translation_uses_thinking_mode_temperature(monkeypatch):
 
     assert captured["temperature"] == 1.0
     assert captured["max_tokens"] >= 4096
+    assert captured["reasoning_effort"] == "low"
+    assert translated["metadata"]["translation"]["reasoning_effort"] == "low"
     assert translated["metadata"]["translation"]["usage"]["prompt_tokens"] == 100
     assert usage.completion_tokens == 50
 

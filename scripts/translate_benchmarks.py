@@ -35,9 +35,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-id", required=True, help="平台中已配置的真实翻译模型 ID")
     parser.add_argument("--input-root", type=Path, default=ROOT / "data" / "benchmarks")
     parser.add_argument("--output-root", type=Path, default=ROOT / "data" / "benchmarks_zh")
-    parser.add_argument("--concurrency", type=int, default=4, help="每个批次内的并发请求数，1-10")
-    parser.add_argument("--batch-size", type=int, default=20, help="每批调度条数，1-100")
+    parser.add_argument("--concurrency", type=int, default=10, help="每个批次内的并发请求数，1-10")
+    parser.add_argument("--batch-size", type=int, default=100, help="每批调度条数，1-100")
     parser.add_argument("--retries", type=int, default=3, help="每条样本最多尝试次数，1-5")
+    parser.add_argument("--reasoning-effort", choices=["low", "high", "max"], default="low", help="Kimi K3 推理强度；翻译默认 low，原始 API 默认 max")
     parser.add_argument("--timeout", type=int, default=600, help="单次翻译请求超时秒数，1-3600；长上下文默认600")
     parser.add_argument("--limit", type=int, default=None, help="每个数据集只处理前 N 条，用于真实冒烟验证")
     parser.add_argument("--register", action="store_true", help="完整 split 成功后注册为独立中文平台数据集")
@@ -265,6 +266,8 @@ async def translate_benchmark(
             "schema_version": 1,
             "machine_generated": True,
             "expected_keywords_source": "model_generated_diagnostic",
+            "reasoning_effort": config.get("reasoning_effort"),
+            "per_item_effort_preserved": True,
             "prompt_tokens": summary["prompt_tokens"],
             "completion_tokens": summary["completion_tokens"],
             "estimated_cost_cny": summary["estimated_cost_cny"],
@@ -306,6 +309,7 @@ async def main() -> int:
         **row,
         "extra_body": from_json(row.get("extra_body"), {}),
         "timeout_seconds": args.timeout,
+        "reasoning_effort": args.reasoning_effort,
     }
     if config.get("provider") == "mock" or not config.get("enabled"):
         print("错误：翻译任务必须使用已启用的真实模型", file=sys.stderr)
@@ -319,6 +323,9 @@ async def main() -> int:
         "model": config.get("model"),
         "locale": "zh-CN",
         "scope": "smoke" if args.limit is not None else "full",
+        "reasoning_effort": args.reasoning_effort,
+        "concurrency": args.concurrency,
+        "batch_size": args.batch_size,
         "started_at": now(),
         "current_benchmark": "",
         "datasets": {
