@@ -179,6 +179,10 @@ def test_full_evaluation_flow_and_exports(client):
     assert html.status_code == 200
     assert "衡鉴 · 大模型评测报告" in html.text
     assert "自动化全流程评测" in html.text
+    assert "逐条测试详情" in html.text
+    assert "参考答案" in html.text
+    assert "裁判说明" in html.text
+    assert "Token：" in html.text
 
     markdown = client.get(f"/api/runs/{run_id}/export/md")
     assert markdown.status_code == 200
@@ -200,6 +204,19 @@ def test_full_evaluation_flow_and_exports(client):
     assert csv_report.status_code == 200
     assert csv_report.content.startswith("\ufeff".encode("utf-8"))
     assert "模型回答" in csv_report.text
+
+    # 即使存在部分模型回答，错误信息也必须独立保留，不能被回答覆盖。
+    result_id = payload["results"][0]["id"]
+    client.app.state.db.execute(
+        "UPDATE results SET output = 'partial-answer-must-remain', error = 'simulated-error-must-appear' WHERE id = ?",
+        (result_id,),
+    )
+    for export_format in ("html", "md"):
+        detailed = client.get(f"/api/runs/{run_id}/export/{export_format}")
+        assert detailed.status_code == 200
+        assert "partial-answer-must-remain" in detailed.text
+        assert "simulated-error-must-appear" in detailed.text
+        assert "错误信息" in detailed.text
 
 
 def test_overview_updates_after_completed_run(client):

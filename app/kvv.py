@@ -604,6 +604,75 @@ def redact(text: str, secrets: list[str]) -> str:
     return re.sub(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s\"']+", r"\1[REDACTED]", result)
 
 
+def report_log_excerpt(
+    row: dict[str, Any],
+    stage: dict[str, Any],
+    secrets: list[str],
+    max_lines: int = 160,
+    max_chars: int = 24000,
+) -> str:
+    """提取最近一次阶段执行的日志，并在进入报告前再次脱敏。"""
+    raw = tail_log(stage.get("log_path") or "", 1000)
+    if not raw:
+        return ""
+    lines = raw.splitlines()
+    command_starts = [index for index, line in enumerate(lines) if line.startswith("$ ")]
+    if command_starts:
+        lines = lines[command_starts[-1] + 1:]
+    lines = [line for line in lines if not line.startswith("$ ")]
+    text = "\n".join(lines).strip()
+    if not text:
+        return ""
+
+    model = from_json(row.get("model_snapshot"), {})
+    judge = from_json(row.get("judge_snapshot"), {})
+    endpoints = [model.get("base_url") or "", judge.get("base_url") or ""]
+    endpoint_parts = set()
+    for value in endpoints:
+        endpoint = str(value or "").strip()
+        if not endpoint:
+            continue
+        endpoint_parts.add(endpoint)
+        host = endpoint.split("://", 1)[-1].split("/", 1)[0]
+        if len(host) >= 4:
+            endpoint_parts.add(host)
+    for endpoint in sorted(endpoint_parts, key=len, reverse=True):
+        text = text.replace(endpoint, "[ENDPOINT]")
+    local_roots = {
+        str(KVV_DATA_DIR), str(KVV_REPOSITORY), str(Path.home()),
+        str(Path(__file__).resolve().parent.parent),
+    }
+    for root in sorted((value for value in local_roots if value), key=len, reverse=True):
+        text = text.replace(root, "[LOCAL_PATH]")
+    text = redact(text, secrets)
+    text = re.sub(r"https?://[^\s<>()\[\]{}\"']+", "[URL]", text)
+    text = re.sub(
+        r"(?<![\w])/(?:Users|home|private|tmp|var|opt|Applications)/[^\s\"'<>]*",
+        "[LOCAL_PATH]", text,
+    )
+    text = re.sub(r"\b[A-Za-z]:\\[^\s\"'<>]*", "[LOCAL_PATH]", text)
+    text = re.sub(r"(?i)\b(?:sk|key|token)-[A-Za-z0-9_-]{12,}\b", "[REDACTED]", text)
+
+    lines = [line[:2000] + (" … [单行内容已截断]" if len(line) > 2000 else "") for line in text.splitlines()]
+    if len(lines) > max_lines:
+        lines = ["[衡鉴] 日志较长，已省略前半部分。"] + lines[-max_lines:]
+    result = "\n".join(lines).strip()
+    if len(result) > max_chars:
+        result = "[衡鉴] 日志过长，仅保留末尾内容。\n" + result[-max_chars:]
+    return result
+
+
+def serialize_kvv_detailed_report(db: Database, row: dict[str, Any]) -> dict[str, Any]:
+    """仅在 HTML/Markdown 导出时附加日志，避免扩大普通 API 与 JSON 负载。"""
+    report = serialize_kvv_run(db, row)
+    model = db.get("SELECT * FROM models WHERE id = ?", (row["model_id"],)) or {}
+    judge = db.get("SELECT * FROM models WHERE id = ?", (row["judge_model_id"] or "",)) or {}
+    secrets = [resolve_api_key(model), resolve_api_key(judge)]
+    for stage in report["stages"]:
+        stage["log_excerpt"] = report_log_excerpt(row, stage, secrets)
+    return report
+
+
 async def terminate_process(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return

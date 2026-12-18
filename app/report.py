@@ -98,28 +98,44 @@ def build_html_report(run: dict[str, Any], results: list[dict[str, Any]]) -> str
         f"<td>{row['total_tokens']}</td><td>¥{row['cost']:.4f}</td></tr>"
         for row in summaries
     )
-    detail_rows = "".join(
-        f"<tr><td>{html.escape(row['model_name'])}</td><td>{html.escape(row['category'])}</td>"
-        f"<td class='input'>{html.escape(row['input'])}</td><td class='input'>{html.escape(row['output'] or row['error'])}</td>"
-        f"<td>{_score(row['score'])}</td><td>{html.escape(json.dumps(from_json(row['metric_scores'], {}), ensure_ascii=False))}</td></tr>"
-        for row in results
-    )
+    detail_sections = []
+    for index, row in enumerate(results, 1):
+        metric_scores = html.escape(json.dumps(
+            from_json(row["metric_scores"], {}), ensure_ascii=False, indent=2,
+        ))
+        error_box = (
+            f"<div class='error-box'><strong>错误信息</strong><pre>{html.escape(str(row['error']))}</pre></div>"
+            if row.get("error") else ""
+        )
+        judge_box = (
+            f"<h4>裁判说明</h4><pre>{html.escape(str(row['judge_reason']))}</pre>"
+            if row.get("judge_reason") else ""
+        )
+        detail_sections.append(f"""<section class="result-detail">
+<h3>{index}. {html.escape(row['model_name'])} · {html.escape(row['category'])}</h3>
+<p class="meta">状态：{html.escape(row['status'])}　总分：{_score(row['score'])}　延迟：{row['latency_ms']} ms<br>
+Token：{row['prompt_tokens']} 输入 / {row['completion_tokens']} 输出　估算成本：¥{row['cost']:.6f}</p>
+<h4>输入</h4><pre>{html.escape(row['input'] or '—')}</pre>
+<h4>参考答案</h4><pre>{html.escape(row.get('reference') or '—')}</pre>
+<h4>模型回答</h4><pre>{html.escape(row.get('output') or '—')}</pre>{error_box}
+<h4>分项得分</h4><pre>{metric_scores}</pre>{judge_box}</section>""")
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>衡鉴评测报告 · {html.escape(run['name'])}</title>
 <style>
 body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;margin:0;background:#f5f7fb;color:#182133;line-height:1.6}}
 main{{max-width:1280px;margin:auto;padding:48px 28px}}header{{background:#172554;color:white;padding:36px;border-radius:20px;margin-bottom:24px}}
-h1{{margin:0 0 8px;font-size:30px}}header p{{margin:4px 0;color:#cbd5e1}}h2{{margin-top:32px;font-size:20px}}
+h1{{margin:0 0 8px;font-size:30px}}header p{{margin:4px 0;color:#cbd5e1}}h2{{margin-top:32px;font-size:20px}}h3{{margin-top:0}}h4{{margin:18px 0 7px}}
 section{{background:white;border:1px solid #e5eaf2;border-radius:16px;padding:24px;margin:16px 0;overflow:auto}}
 table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{padding:12px;border-bottom:1px solid #e8edf4;text-align:left;vertical-align:top}}
-th{{color:#64748b;background:#f8fafc;white-space:nowrap}}td.input{{min-width:260px;white-space:pre-wrap}}footer{{color:#64748b;font-size:12px;margin-top:24px}}
-@media print{{body{{background:white}}main{{padding:0}}section{{break-inside:avoid}}}}
+th{{color:#64748b;background:#f8fafc;white-space:nowrap}}pre{{white-space:pre-wrap;word-break:break-word;background:#f8fafc;padding:14px;border-radius:9px;margin:0}}
+.meta{{color:#64748b;font-size:13px}}.error-box{{padding:14px 16px;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px;color:#9f1239;margin-top:18px}}.error-box pre{{background:transparent;padding:8px 0 0}}
+footer{{color:#64748b;font-size:12px;margin-top:24px}}@media print{{body{{background:white}}main{{padding:0}}}}
 </style></head><body><main>
 <header><h1>衡鉴 · 大模型评测报告</h1><p>{html.escape(run['name'])}</p>
 <p>数据集：{html.escape(run['dataset_name'])}　创建时间：{html.escape(run['created_at'])}　状态：{html.escape(run['status'])}</p></header>
 <h2>模型总览</h2><section><table><thead><tr><th>模型</th><th>平均分 / 100</th><th>成功率</th><th>平均延迟</th><th>总 Token</th><th>估算成本</th></tr></thead><tbody>{summary_rows}</tbody></table></section>
-<h2>逐条结果</h2><section><table><thead><tr><th>模型</th><th>分类</th><th>输入</th><th>回答 / 错误</th><th>总分</th><th>分项得分</th></tr></thead><tbody>{detail_rows}</tbody></table></section>
+<h2>逐条测试详情</h2>{''.join(detail_sections)}
 <footer>评分由衡鉴自动生成。相似度与关键词指标适合离线初筛，裁判评分可能包含主观偏差；重要结论建议结合人工复核。成本仅在配置模型单价后估算，以厂商账单为准。</footer>
 </main></body></html>"""
 
@@ -180,9 +196,11 @@ def build_markdown_report(run: dict[str, Any], results: list[dict[str, Any]]) ->
             f"| 估算成本 | ¥{row['cost']:.6f} |", "",
             "#### 输入", "", _md_block(row["input"]), "",
             "#### 参考答案", "", _md_block(row.get("reference")), "",
-            "#### 模型回答 / 错误", "", _md_block(row.get("output") or row.get("error")), "",
-            "#### 分项得分", "", _md_block(metric_scores), "",
+            "#### 模型回答", "", _md_block(row.get("output")), "",
         ])
+        if row.get("error"):
+            lines.extend(["#### 错误信息", "", _md_block(row["error"]), ""])
+        lines.extend(["#### 分项得分", "", _md_block(metric_scores), ""])
         if row.get("judge_reason"):
             lines.extend(["#### 裁判说明", "", _md_block(row["judge_reason"]), ""])
     lines.extend([
@@ -258,14 +276,27 @@ def build_kvv_markdown_report(report: dict[str, Any]) -> str:
             f"{_kvv_score(stage.get('score'))} | {_kvv_score(stage.get('threshold'))} | "
             f"{_md_cell(stage.get('completed_at'))} | {_md_cell(stage.get('error'))} |"
         )
-    detailed = [stage for stage in report.get("stages", []) if stage.get("details")]
-    if detailed:
-        lines.extend(["", "## 阶段结构化结果", ""])
-        for stage in detailed:
+    lines.extend(["", "## 逐阶段测试详情", ""])
+    for stage in report.get("stages", []):
+        status_name = KVV_STATUS_NAMES.get(stage.get("status"), stage.get("status"))
+        lines.extend([
+            f"### {stage.get('position', 0) + 1}. {_md_inline(stage.get('name'))} · {_md_inline(status_name)}", "",
+            "| 类型 | 得分 | 阈值 | 开始时间 | 完成时间 |", "| --- | ---: | ---: | --- | --- |",
+            f"| {_md_cell(KVV_KIND_NAMES.get(stage.get('kind'), stage.get('kind')))} | "
+            f"{_kvv_score(stage.get('score'))} | {_kvv_score(stage.get('threshold'))} | "
+            f"{_md_cell(stage.get('started_at'))} | {_md_cell(stage.get('completed_at'))} |", "",
+        ])
+        if stage.get("error"):
+            lines.extend(["#### 错误信息", "", _md_block(stage["error"]), ""])
+        if stage.get("details"):
             lines.extend([
-                f"### {_md_inline(stage.get('name'))}", "",
+                "#### 结构化测试结果", "",
                 _md_block(json.dumps(stage["details"], ensure_ascii=False, indent=2)), "",
             ])
+        if stage.get("log_excerpt"):
+            lines.extend(["#### 最近一次执行日志（脱敏摘要）", "", _md_block(stage["log_excerpt"]), ""])
+        if not stage.get("details") and not stage.get("log_excerpt"):
+            lines.extend(["_该阶段未记录额外结构化结果或日志摘要。_", ""])
     evidence = report.get("external_evidence") or {}
     if evidence:
         lines.extend([
@@ -281,7 +312,7 @@ def build_kvv_markdown_report(report: dict[str, Any]) -> str:
         ])
     lines.extend([
         "", "---", "",
-        "> 本报告不包含 API Key、本机日志路径或完整执行命令。详细阶段日志请在衡鉴平台中查看。DeepSWE 凭证由用户提交，除非明确标注，否则不代表衡鉴已独立核验。", "",
+        "> 本报告不包含 API Key、模型端点、本机日志路径或完整执行命令。日志仅为最近一次执行的脱敏摘要，完整日志请在衡鉴平台中查看。DeepSWE 凭证由用户提交，除非明确标注，否则不代表衡鉴已独立核验。", "",
     ])
     return "\n".join(lines)
 
@@ -320,11 +351,35 @@ def build_kvv_html_report(report: dict[str, Any]) -> str:
         f"<td class='error'>{html.escape(str(stage.get('error') or '—'))}</td></tr>"
         for stage in report.get("stages", [])
     )
-    detail_blocks = "".join(
-        f"<details><summary>{html.escape(str(stage.get('name') or '阶段结果'))}</summary>"
-        f"<pre>{html.escape(json.dumps(stage['details'], ensure_ascii=False, indent=2))}</pre></details>"
-        for stage in report.get("stages", []) if stage.get("details")
-    )
+    detail_sections = []
+    for stage in report.get("stages", []):
+        stage_status = stage.get("status") or ""
+        status_name = KVV_STATUS_NAMES.get(stage_status, stage_status)
+        error_box = (
+            f"<div class='callout'><strong>错误信息</strong><pre>{html.escape(str(stage['error']))}</pre></div>"
+            if stage.get("error") else ""
+        )
+        structured = (
+            "<h4>结构化测试结果</h4>"
+            f"<pre>{html.escape(json.dumps(stage['details'], ensure_ascii=False, indent=2))}</pre>"
+            if stage.get("details") else ""
+        )
+        log_details = (
+            f"<h4>最近一次执行日志（脱敏摘要）</h4><pre>{html.escape(stage['log_excerpt'])}</pre>"
+            if stage.get("log_excerpt") else ""
+        )
+        empty = (
+            "<p class='sub'>该阶段未记录额外结构化结果或日志摘要。</p>"
+            if not stage.get("details") and not stage.get("log_excerpt") else ""
+        )
+        detail_sections.append(f"""<section class="stage-detail">
+<h3>{stage.get('position', 0) + 1}. {html.escape(str(stage.get('name') or '阶段结果'))}
+<span class="status {html.escape(str(stage_status))}">{html.escape(str(status_name))}</span></h3>
+<p class="meta">类型：{html.escape(KVV_KIND_NAMES.get(stage.get('kind'), str(stage.get('kind') or '—')))}　
+得分：{_kvv_score(stage.get('score'))}　阈值：{_kvv_score(stage.get('threshold'))}<br>
+开始：{html.escape(str(stage.get('started_at') or '—'))}　完成：{html.escape(str(stage.get('completed_at') or '—'))}</p>
+{error_box}{structured}{log_details}{empty}</section>""")
+    detail_blocks = "".join(detail_sections)
     evidence = report.get("external_evidence") or {}
     evidence_rows = ""
     if evidence:
@@ -355,9 +410,9 @@ thead th{{color:var(--muted);background:#f8fafc;white-space:nowrap}}tbody th{{wi
 .metrics{{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:16px 0}}.metric{{background:white;border:1px solid var(--line);border-radius:13px;padding:17px}}
 .metric span{{display:block;color:var(--muted);font-size:12px}}.metric strong{{display:block;margin-top:5px;font-size:25px}}.status{{font-weight:650;white-space:nowrap}}
 .status.passed{{color:var(--success)}}.status.failed{{color:var(--danger)}}.error{{color:var(--danger);min-width:150px}}.callout{{padding:15px 18px;background:#fff1f2;border:1px solid #fecdd3;border-radius:12px;color:#9f1239;margin:14px 0}}
-details{{background:white;border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0}}summary{{cursor:pointer;font-weight:600}}pre{{white-space:pre-wrap;word-break:break-word;background:#f8fafc;padding:15px;border-radius:9px}}
+h3{{margin-top:0}}h3 .status{{font-size:13px;margin-left:10px}}h4{{margin:18px 0 7px}}.meta{{color:var(--muted);font-size:13px}}pre{{white-space:pre-wrap;word-break:break-word;background:#f8fafc;padding:15px;border-radius:9px;margin:0}}.callout pre{{background:transparent;padding:8px 0 0}}.stage-detail{{overflow-wrap:anywhere}}
 footer{{color:var(--muted);font-size:12px;margin-top:24px}}@media(max-width:800px){{.metrics{{grid-template-columns:repeat(2,minmax(0,1fr))}}main{{padding:20px 12px}}}}
-@media print{{body{{background:white}}main{{padding:0}}section,.metric,details{{break-inside:avoid}}}}
+@media print{{body{{background:white}}main{{padding:0}}.metric{{break-inside:avoid}}}}
 </style></head><body><main>
 <header><h1>衡鉴 · Kimi KVV 检测报告</h1><p>{html.escape(str(report.get('model_name') or '—'))} · {html.escape(str(report.get('mode_name') or report.get('mode') or '—'))}</p>
 <p>任务：{html.escape(str(report.get('id') or '—'))}　状态：{html.escape(status_name)}</p><p>{html.escape(_kvv_admission(report))}</p></header>
@@ -367,6 +422,6 @@ footer{{color:var(--muted);font-size:12px;margin-top:24px}}@media(max-width:800p
 <h2>检测信息</h2><section><table><tbody>{info_rows}</tbody></table></section>
 <p><strong>当前结果：</strong>{html.escape(str(report.get('current_stage') or '—'))}</p>{error_box}
 <h2>阶段结果</h2><section><table><thead><tr><th>#</th><th>阶段</th><th>类型</th><th>状态</th><th>得分</th><th>阈值</th><th>完成时间</th><th>失败原因</th></tr></thead><tbody>{stage_rows}</tbody></table></section>
-{f"<h2>阶段结构化结果</h2>{detail_blocks}" if detail_blocks else ""}{evidence_rows}
-<footer>本报告不包含 API Key、本机日志路径或完整执行命令。详细阶段日志请在衡鉴平台中查看。DeepSWE 凭证由用户提交，除非明确标注，否则不代表衡鉴已独立核验。</footer>
+<h2>逐阶段测试详情</h2>{detail_blocks}{evidence_rows}
+<footer>本报告不包含 API Key、模型端点、本机日志路径或完整执行命令。日志仅为最近一次执行的脱敏摘要，完整日志请在衡鉴平台中查看。DeepSWE 凭证由用户提交，除非明确标注，否则不代表衡鉴已独立核验。</footer>
 </main></body></html>"""

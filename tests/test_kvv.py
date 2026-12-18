@@ -312,7 +312,7 @@ def test_quick_preflight_passes_without_unlocking_evaluation(client):
 
 
 def test_kvv_html_and_markdown_reports_for_failed_quick_run(client):
-    model = create_kimi(client)
+    model = create_kimi(client, provider="kimi")
     created = start_kvv(client, model["id"], mode="quick")
     wait_for_kvv(client, created["id"], "passed")
     db = client.app.state.db
@@ -333,6 +333,26 @@ def test_kvv_html_and_markdown_reports_for_failed_quick_run(client):
         error = '2 个阶段未通过，请查看各阶段失败原因' WHERE id = ?""",
         (created["id"],),
     )
+    failed_log = Path(created["stages"][0]["log_path"])
+    failed_log.parent.mkdir(parents=True, exist_ok=True)
+    failed_log.write_text(
+        "$ uv run old-command\nold failure must not be exported\n"
+        "$ uv run --base-url https://private.example/v1 local-command-must-not-be-exported\n"
+        "tests/params/test_params.py ...F............... [100%]\n"
+        "E AssertionError: temperature=0.6 should be accepted\n"
+        "endpoint=https://private.example/v1 host=api.moonshot.cn path=/Users/example/private/test.py "
+        "Authorization: Bearer kvv-test-secret-key\n"
+        "======================== 1 failed, 18 passed in 15.15s ========================\n",
+        encoding="utf-8",
+    )
+    success_stage = next(stage for stage in created["stages"] if stage["stage_key"] == "verify_toolcall_result_reject")
+    success_log = Path(success_stage["log_path"])
+    success_log.parent.mkdir(parents=True, exist_ok=True)
+    success_log.write_text(
+        "$ uv run successful-command\ntests/toolcall_reject_cases/test_toolcall_id.py ... [100%]\n"
+        "============================== 3 passed in 4.60s ===============================\n",
+        encoding="utf-8",
+    )
 
     html_report = client.get(f"/api/kvv/runs/{created['id']}/export/html")
     assert html_report.status_code == 200
@@ -342,8 +362,18 @@ def test_kvv_html_and_markdown_reports_for_failed_quick_run(client):
     assert "检测已执行完成，2 个阶段未通过" in html_report.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_report.text
     assert "<script>alert(1)</script>" not in html_report.text
-    assert "阶段结构化结果" in html_report.text
+    assert "逐阶段测试详情" in html_report.text
+    assert "结构化测试结果" in html_report.text
+    assert "最近一次执行日志（脱敏摘要）" in html_report.text
+    assert "temperature=0.6 should be accepted" in html_report.text
+    assert "1 failed, 18 passed" in html_report.text
+    assert "3 passed in 4.60s" in html_report.text
+    assert "old failure must not be exported" not in html_report.text
     assert "local-command-must-not-be-exported" not in html_report.text
+    assert "https://private.example/v1" not in html_report.text
+    assert "api.moonshot.cn" not in html_report.text
+    assert "kvv-test-secret-key" not in html_report.text
+    assert "[URL]" in html_report.text and "[LOCAL_PATH]" in html_report.text
     assert created["stages"][0]["log_path"] not in html_report.text
 
     markdown = client.get(f"/api/kvv/runs/{created['id']}/export/md")
@@ -354,10 +384,22 @@ def test_kvv_html_and_markdown_reports_for_failed_quick_run(client):
     assert "| 3 | 2 | 5 | 5 | 100.0% |" in markdown.text
     assert "仅用于诊断，不构成完整准入" in markdown.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt; \\| immutable_param" in markdown.text
-    assert "## 阶段结构化结果" in markdown.text
+    assert "## 逐阶段测试详情" in markdown.text
+    assert "#### 结构化测试结果" in markdown.text
+    assert "#### 最近一次执行日志（脱敏摘要）" in markdown.text
     assert '"case": "thinking"' in markdown.text
+    assert "temperature=0.6 should be accepted" in markdown.text
+    assert "1 failed, 18 passed" in markdown.text
+    assert "3 passed in 4.60s" in markdown.text
+    assert "old failure must not be exported" not in markdown.text
     assert "local-command-must-not-be-exported" not in markdown.text
+    assert "https://private.example/v1" not in markdown.text
+    assert "api.moonshot.cn" not in markdown.text
+    assert "kvv-test-secret-key" not in markdown.text
     assert created["stages"][0]["log_path"] not in markdown.text
+    json_export = client.get(f"/api/kvv/runs/{created['id']}/export/json")
+    assert json_export.status_code == 200
+    assert "log_excerpt" not in json_export.text
     unsupported = client.get(f"/api/kvv/runs/{created['id']}/export/pdf")
     assert unsupported.status_code == 400
 

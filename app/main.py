@@ -27,6 +27,7 @@ from .kvv import (
     kvv_status,
     recover_kvv_runs,
     retry_kvv_run,
+    serialize_kvv_detailed_report,
     serialize_kvv_run,
     start_kvv,
     submit_deepswe,
@@ -388,6 +389,8 @@ def create_app(
         if not row:
             raise HTTPException(404, "KVV 检测任务不存在")
         report = serialize_kvv_run(db, row)
+        if export_format in {"html", "md", "markdown"}:
+            report = serialize_kvv_detailed_report(db, row)
         filename = f"hengjian-{run_id}.{export_format}"
         if export_format == "html":
             return HTMLResponse(
