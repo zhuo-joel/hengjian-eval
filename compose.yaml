@@ -1,6 +1,6 @@
 services:
   hengjian:
-    image: hengjian-eval:0.6.2
+    image: hengjian-eval:0.6.3
     build:
       context: .
     container_name: hengjian-app
@@ -15,7 +15,7 @@ services:
 
   # 续跑未完成的全量中文翻译；完成后自动退出。与 hengjian 共享同一数据目录。
   translate:
-    image: hengjian-eval:0.6.2
+    image: hengjian-eval:0.6.3
     container_name: hengjian-translate
     volumes:
       - ./data:/app/data
@@ -24,17 +24,15 @@ services:
       - python
       - scripts/translate_benchmarks.py
       - --model-id
-      - model_6061934c2df9
+      - model_wb_glm53flash
       - --benchmark
       - all
-      - --reasoning-effort
-      - low
       - --concurrency
       - "10"
       - --batch-size
       - "100"
       - --max-rpm
-      - "50"
+      - "90"
       - --retries
       - "3"
       - --timeout

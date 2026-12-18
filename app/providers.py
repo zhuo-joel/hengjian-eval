@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -10,6 +11,12 @@ from .config import PROVIDER_TIMEOUT_SECONDS
 
 
 PROVIDER_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "workbuddy", "name": "WorkBuddy 免密钥大模型", "short_name": "WorkBuddy",
+        "base_url": "", "default_model": "glm-5.3-flash", "env_key": "", "requires_key": False,
+        "color": "#2f7cf6", "docs_url": "",
+        "description": "WorkBuddy 云服务免密钥通道，无需自行申请 API Key，按平台积分计费。",
+    },
     {
         "id": "mock", "name": "内置演示模型", "short_name": "演示", "base_url": "",
         "default_model": "balanced", "env_key": "", "requires_key": False,
@@ -180,6 +187,100 @@ def build_chat_payload(
     return payload
 
 
+def _sse_usage(raw: dict[str, Any] | None) -> tuple[int, int]:
+    usage = raw or {}
+    prompt_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+    completion_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+    return prompt_tokens, completion_tokens
+
+
+async def _workbuddy_chat(
+    config: dict[str, Any],
+    messages: list[dict[str, str]],
+    temperature: float | None,
+    max_tokens: int | None,
+) -> ChatResult:
+    """WorkBuddy 云服务免密钥通道：仅支持 SSE 流式，需以 system 消息开头。"""
+    if not messages or messages[0].get("role") != "system":
+        raise ProviderError("WorkBuddy 通道要求 messages 以 system 消息开头")
+    base_url = str(config.get("base_url") or "").strip().rstrip("/")
+    if not base_url:
+        raise ProviderError("请填写 WorkBuddy 云服务 Endpoint")
+    access_key = str(config.get("api_key") or "").strip()
+    if not access_key:
+        raise ProviderError("请填写 WorkBuddy publishableKey")
+
+    extra_body = config.get("extra_body") or {}
+    payload: dict[str, Any] = {
+        **{k: v for k, v in extra_body.items() if k not in {"reasoning_effort", "stream"}},
+        "model": config["model"],
+        "messages": messages,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+
+    url = f"{base_url}/.cloud/llm/chat/completions"
+    headers = {
+        "x-wb-webapp-access-key": access_key,
+        "Accept": "text/event-stream",
+        "Content-Type": "application/json",
+    }
+    started = time.perf_counter()
+    content_parts: list[str] = []
+    usage_raw: dict[str, Any] | None = None
+    try:
+        timeout = float(config.get("timeout_seconds") or PROVIDER_TIMEOUT_SECONDS)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
+                if response.is_error:
+                    body = (await response.aread()).decode("utf-8", errors="replace")
+                    try:
+                        error = json.loads(body).get("error", {})
+                        message = error.get("message") or error.get("code") or body[:400]
+                    except ValueError:
+                        message = body[:400]
+                    raise ProviderError(
+                        f"模型服务返回 HTTP {response.status_code}：{str(message)[:400]}"
+                    )
+                async for line in response.aiter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    if chunk.get("error"):
+                        error = chunk["error"]
+                        raise ProviderError(
+                            f"模型服务返回错误：{str(error.get('message') or error.get('code') or '未知错误')[:400]}"
+                        )
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if delta.get("content"):
+                            content_parts.append(delta["content"])
+                    if chunk.get("usage"):
+                        usage_raw = chunk["usage"]
+    except httpx.TimeoutException:
+        raise ProviderError("模型请求超时，请检查网络或增大超时时间") from None
+    except httpx.HTTPError as exc:
+        raise ProviderError(f"模型请求失败：{type(exc).__name__}") from None
+
+    content = "".join(content_parts)
+    if not content.strip():
+        raise ProviderError("模型返回了空内容")
+    prompt_tokens, completion_tokens = _sse_usage(usage_raw)
+    latency = int((time.perf_counter() - started) * 1000)
+    return ChatResult(content, prompt_tokens, completion_tokens, latency)
+
+
 async def chat_completion(
     config: dict[str, Any],
     messages: list[dict[str, str]],
@@ -189,6 +290,8 @@ async def chat_completion(
     provider = config["provider"]
     if provider == "mock":
         return await _mock_chat(config, messages)
+    if provider == "workbuddy":
+        return await _workbuddy_chat(config, messages, temperature, max_tokens)
 
     preset = PRESET_MAP.get(provider, PRESET_MAP["custom"])
     base_url = (config.get("base_url") or preset["base_url"]).strip().rstrip("/")

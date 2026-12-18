@@ -14,6 +14,13 @@ class TranslationError(RuntimeError):
     """翻译响应无法解析或未通过数据完整性校验。"""
 
 
+# WorkBuddy 通道要求 messages[0] 必须是 system 消息；只承载稳定行为约束。
+WORKBUDDY_TRANSLATION_SYSTEM = (
+    "你是专业的 Benchmark 数据本地化助手。严格按照用户消息中的 JSON 结构与约束输出一个 JSON 对象，"
+    "不输出任何解释、思考过程或 Markdown 代码块。"
+)
+
+
 def _metadata(item: dict[str, Any]) -> dict[str, Any]:
     metadata = item.get("metadata") or {}
     if isinstance(metadata, str):
@@ -251,6 +258,7 @@ async def translate_item(
     source_chars = len(json.dumps(source, ensure_ascii=False))
     model = str(config.get("model") or model_id)
     is_kimi_k3 = config.get("provider") == "kimi" and model.startswith("kimi-k3")
+    is_workbuddy = config.get("provider") == "workbuddy"
     # Kimi K3 始终思考，翻译任务默认 low，避免原始 API 的 max 造成高延迟。
     reasoning_effort = str(config.get("reasoning_effort") or "low") if is_kimi_k3 else None
     request_config = dict(config)
@@ -264,9 +272,13 @@ async def translate_item(
     minimum_tokens = 4_096 if is_kimi_k3 else 768
     reasoning_reserve = 2_048 if is_kimi_k3 else 512
     token_cap = 16_384 if is_kimi_k3 else 12_288
+    messages = [{"role": "user", "content": build_translation_prompt(item)}]
+    if is_workbuddy:
+        # WorkBuddy 通道强制要求 messages 以 system 消息开头。
+        messages.insert(0, {"role": "system", "content": WORKBUDDY_TRANSLATION_SYSTEM})
     response = await chat_completion(
         request_config,
-        [{"role": "user", "content": build_translation_prompt(item)}],
+        messages,
         temperature=temperature,
         max_tokens=min(token_cap, max(minimum_tokens, source_chars + reasoning_reserve)),
     )

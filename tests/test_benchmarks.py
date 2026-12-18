@@ -600,3 +600,99 @@ def test_rate_limit_detection_and_adaptive_pacer():
         pacer.penalize()
     assert pacer.current_rpm == 10
     assert pacer.min_interval == pytest.approx(1.2)
+
+
+def test_workbuddy_translation_prepends_system_message(monkeypatch):
+    item = build_items(BENCHMARKS["gsm8k"], [GSM8K_ROW])[0]
+    captured = {}
+
+    async def fake_chat(config, messages, temperature=None, max_tokens=None):
+        captured.update({"messages": messages, "temperature": temperature})
+        return translator.ChatResult(
+            content=json.dumps(_translation_payload("gsm8k", item), ensure_ascii=False),
+            prompt_tokens=100, completion_tokens=50, latency_ms=20,
+        )
+
+    monkeypatch.setattr(translator, "chat_completion", fake_chat)
+    translated, _ = asyncio.run(translator.translate_item(
+        {"provider": "workbuddy", "model": "glm-5.3-flash"},
+        item, model_id="model_wb", model_name="GLM",
+    ))
+
+    assert captured["messages"][0]["role"] == "system"
+    assert captured["messages"][1]["role"] == "user"
+    assert captured["temperature"] == 0.1
+    assert translated["metadata"]["translation"]["provider"] == "workbuddy"
+    assert translated["metadata"]["translation"]["model_id"] == "model_wb"
+
+
+def test_workbuddy_chat_parses_sse_and_requires_system_message(monkeypatch):
+    from app.providers import ProviderError, _workbuddy_chat
+
+    config = {
+        "provider": "workbuddy", "model": "glm-5.3-flash",
+        "base_url": "https://wb.example", "api_key": "wbpk_test",
+        "extra_body": {"reasoning_effort": "low"},
+        "timeout_seconds": 5,
+    }
+
+    # 缺少 system 消息时直接拒绝。
+    with pytest.raises(ProviderError, match="system"):
+        asyncio.run(_workbuddy_chat(config, [{"role": "user", "content": "hi"}], 0.1, 128))
+
+    sse_lines = [
+        'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}',
+        'data: {"choices":[{"delta":{"content":"你好"}}]}',
+        'data: {"choices":[{"delta":{"content":"，世界"}}]}',
+        'data: {"usage":{"prompt_tokens":12,"completion_tokens":5}}',
+        "data: [DONE]",
+    ]
+
+    def handler(request):
+        assert request.headers["x-wb-webapp-access-key"] == "wbpk_test"
+        body = json.loads(request.content)
+        assert body["stream"] is True and body["model"] == "glm-5.3-flash"
+        assert "reasoning_effort" not in body
+        assert body["messages"][0]["role"] == "system"
+        return httpx.Response(200, content=("\n".join(sse_lines) + "\n").encode("utf-8"))
+
+    original_client = httpx.AsyncClient
+
+    def client_factory(*args, **kwargs):
+        return original_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("app.providers.httpx.AsyncClient", client_factory)
+    result = asyncio.run(_workbuddy_chat(
+        config,
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        0.1, 128,
+    ))
+    assert result.content == "你好，世界"
+    assert result.prompt_tokens == 12
+    assert result.completion_tokens == 5
+
+
+def test_workbuddy_chat_surfaces_http_error(monkeypatch):
+    from app.providers import ProviderError, _workbuddy_chat
+
+    config = {
+        "provider": "workbuddy", "model": "glm-5.3-flash",
+        "base_url": "https://wb.example", "api_key": "wbpk_test",
+        "timeout_seconds": 5,
+    }
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+
+    def handler(request):
+        return httpx.Response(
+            401,
+            json={"error": {"code": "login_required", "message": "该能力需要登录后使用。"}},
+        )
+
+    original_client = httpx.AsyncClient
+
+    def client_factory(*args, **kwargs):
+        return original_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("app.providers.httpx.AsyncClient", client_factory)
+    with pytest.raises(ProviderError, match="401"):
+        asyncio.run(_workbuddy_chat(config, messages, 0.1, 128))
