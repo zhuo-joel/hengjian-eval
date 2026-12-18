@@ -1,19 +1,24 @@
 """公开 Benchmark 的按需下载、标准化转换与来源元数据。
 
-只使用 Hugging Face Dataset Server 的只读 rows API，不执行上游数据集代码，
-也不把 Opik Optimizer 的 prompt 优化切片当作官方 Benchmark split。
+默认优先通过 Hugging Face 镜像的转换 Parquet 直链读取，失败时回退到只读
+Dataset Server rows API。不执行上游数据集代码，也不把 Opik Optimizer 的
+prompt 优化切片当作官方 Benchmark split。
 """
 
 from __future__ import annotations
 
+import asyncio
+import io
 import os
 from dataclasses import asdict, dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 
 DEFAULT_DATASETS_SERVER = "https://datasets-server.huggingface.co"
+DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 MAX_IMPORT_COUNT = 500
 
 
@@ -170,14 +175,102 @@ def datasets_server_url() -> str:
     return os.getenv("HF_DATASETS_SERVER_URL", DEFAULT_DATASETS_SERVER).rstrip("/")
 
 
-async def fetch_rows(
+def parquet_endpoint(endpoint: str | None = None) -> str:
+    return (endpoint or os.getenv("HF_ENDPOINT", DEFAULT_HF_ENDPOINT)).rstrip("/")
+
+
+def _parquet_resolve_url(spec: BenchmarkSpec, api_url: str, endpoint: str) -> str:
+    """避开镜像 /api/.../parquet 的故障跳转，直接读取转换后的 Parquet 文件。"""
+    filename = api_url.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        shard_index = int(filename.removesuffix(".parquet"))
+    except ValueError:
+        raise BenchmarkError(f"无法识别 Parquet 分片地址：{api_url[:200]}") from None
+    config = quote(spec.config, safe="")
+    split = quote(spec.split, safe="")
+    return (
+        f"{endpoint}/datasets/{spec.dataset}/resolve/refs%2Fconvert%2Fparquet/"
+        f"{config}/{split}/{shard_index:04d}.parquet"
+    )
+
+
+def _parse_parquet(content: bytes) -> list[dict[str, Any]]:
+    if len(content) < 12 or not content.startswith(b"PAR1") or not content.endswith(b"PAR1"):
+        raise BenchmarkError("下载结果不是有效的 Parquet 文件，可能遇到了网关错误页")
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:
+        raise BenchmarkError("缺少 Parquet 解析依赖，请安装 requirements.txt 中的 pyarrow") from None
+    try:
+        return pq.read_table(io.BytesIO(content)).to_pylist()
+    except Exception as exc:
+        raise BenchmarkError(f"Parquet 解析失败：{type(exc).__name__}: {str(exc)[:240]}") from exc
+
+
+async def fetch_rows_parquet(
+    spec: BenchmarkSpec,
+    *,
+    count: int,
+    offset: int,
+    endpoint: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """通过镜像 Parquet 分片读取固定窗口，保持跨分片的全局行号。"""
+    if not 1 <= count <= MAX_IMPORT_COUNT:
+        raise BenchmarkError(f"单次导入条数必须在 1-{MAX_IMPORT_COUNT} 之间")
+    if offset < 0:
+        raise BenchmarkError("offset 不能为负数")
+
+    base = parquet_endpoint(endpoint)
+    listing_url = f"{base}/api/datasets/{spec.dataset}/parquet"
+    rows: list[dict[str, Any]] = []
+    total = 0
+    try:
+        async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+            response = await client.get(listing_url)
+            if response.is_error:
+                raise BenchmarkError(f"Parquet 清单返回 HTTP {response.status_code}：{response.text[:240]}")
+            payload = response.json()
+            shards = payload.get(spec.config, {}).get(spec.split) or []
+            if not isinstance(shards, list) or not shards:
+                raise BenchmarkError(f"镜像没有 {spec.config}/{spec.split} 的 Parquet 分片")
+
+            for api_url in shards:
+                file_url = _parquet_resolve_url(spec, str(api_url), base)
+                response = await client.get(file_url)
+                if response.is_error:
+                    raise BenchmarkError(f"Parquet 分片返回 HTTP {response.status_code}：{response.text[:240]}")
+                shard_rows = await asyncio.to_thread(_parse_parquet, response.content)
+                shard_start = total
+                total += len(shard_rows)
+                if offset >= total:
+                    continue
+                start = max(0, offset - shard_start)
+                needed = count - len(rows)
+                rows.extend(shard_rows[start:start + needed])
+                if len(rows) >= count:
+                    # 后续分片未读取时，使用目录中已核实的官方总行数。
+                    total = max(total, spec.total_rows)
+                    break
+    except BenchmarkError:
+        raise
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise BenchmarkError(f"无法读取镜像 Parquet：{type(exc).__name__}: {str(exc)[:300]}") from exc
+
+    if offset >= total:
+        raise BenchmarkError(f"offset {offset} 超出上游总行数 {total}")
+    if not rows:
+        raise BenchmarkError("Parquet 分片没有返回样本，请调整 offset 或稍后重试")
+    return rows[:count], total
+
+
+async def fetch_rows_dataset_server(
     spec: BenchmarkSpec,
     *,
     count: int,
     offset: int,
     base_url: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """按固定官方 split 和 offset 读取 rows，返回样本与上游总行数。"""
+    """通过 Dataset Server 按固定官方 split 和 offset 读取 rows。"""
     if not 1 <= count <= MAX_IMPORT_COUNT:
         raise BenchmarkError(f"单次导入条数必须在 1-{MAX_IMPORT_COUNT} 之间")
     if offset < 0:
@@ -227,6 +320,38 @@ async def fetch_rows(
     if not rows:
         raise BenchmarkError("上游没有返回样本，请稍后重试或调整 offset")
     return rows[:count], total
+
+
+async def fetch_rows(
+    spec: BenchmarkSpec,
+    *,
+    count: int,
+    offset: int,
+    base_url: str | None = None,
+    backend: str | None = None,
+    endpoint: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """按 auto/parquet/rows 顺序策略读取样本，保留原 rows API 兼容性。"""
+    selected = (backend or os.getenv("HF_DOWNLOAD_BACKEND", "auto")).strip().lower()
+    if base_url:
+        selected = "rows"
+    if selected not in {"auto", "parquet", "rows"}:
+        raise BenchmarkError("下载通道必须是 auto、parquet 或 rows")
+
+    errors: list[str] = []
+    if selected in {"auto", "parquet"}:
+        try:
+            return await fetch_rows_parquet(spec, count=count, offset=offset, endpoint=endpoint)
+        except BenchmarkError as exc:
+            if selected == "parquet":
+                raise
+            errors.append(f"Parquet：{exc}")
+    if selected in {"auto", "rows"}:
+        try:
+            return await fetch_rows_dataset_server(spec, count=count, offset=offset, base_url=base_url)
+        except BenchmarkError as exc:
+            errors.append(f"Dataset Server：{exc}")
+    raise BenchmarkError("；".join(errors) or "没有可用的数据下载通道")
 
 
 def _base_metadata(spec: BenchmarkSpec, row: dict[str, Any], source_row: int) -> dict[str, Any]:

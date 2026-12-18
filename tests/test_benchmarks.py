@@ -1,5 +1,7 @@
 import asyncio
+import io
 import time
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -230,7 +232,7 @@ def test_fetch_rows_paginates_without_changing_upstream_order(monkeypatch):
         return real_async_client(*args, transport=transport, **kwargs)
 
     monkeypatch.setattr(benchmarks.httpx, "AsyncClient", client_factory)
-    rows, total = asyncio.run(benchmarks.fetch_rows(BENCHMARKS["gsm8k"], count=120, offset=0))
+    rows, total = asyncio.run(benchmarks.fetch_rows(BENCHMARKS["gsm8k"], count=120, offset=0, backend="rows"))
     assert total == 160
     assert requests == [(0, 100), (100, 20)]
     assert [row["value"] for row in rows] == list(range(120))
@@ -248,4 +250,90 @@ def test_fetch_rows_rejects_malformed_page_instead_of_looping(monkeypatch):
 
     monkeypatch.setattr(benchmarks.httpx, "AsyncClient", client_factory)
     with pytest.raises(benchmarks.BenchmarkError, match="有效的 row"):
-        asyncio.run(benchmarks.fetch_rows(BENCHMARKS["gsm8k"], count=1, offset=0))
+        asyncio.run(benchmarks.fetch_rows(BENCHMARKS["gsm8k"], count=1, offset=0, backend="rows"))
+
+
+def _parquet_bytes(rows):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    buffer = io.BytesIO()
+    pq.write_table(pa.Table.from_pylist(rows), buffer)
+    return buffer.getvalue()
+
+
+def _install_mock_transport(monkeypatch, handler):
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def client_factory(*args, **kwargs):
+        return real_async_client(*args, transport=transport, **kwargs)
+
+    monkeypatch.setattr(benchmarks.httpx, "AsyncClient", client_factory)
+
+
+def test_fetch_rows_parquet_preserves_global_offset_across_shards(monkeypatch):
+    spec = replace(BENCHMARKS["gsm8k"], total_rows=6)
+    shards = [
+        "https://hf-mirror.com/api/datasets/openai/gsm8k/parquet/main/test/0.parquet",
+        "https://hf-mirror.com/api/datasets/openai/gsm8k/parquet/main/test/1.parquet",
+    ]
+    requested_paths = []
+
+    def handler(request):
+        requested_paths.append(request.url.path)
+        if request.url.path == "/api/datasets/openai/gsm8k/parquet":
+            return httpx.Response(200, json={"main": {"test": shards}})
+        if request.url.path.endswith("/0000.parquet"):
+            return httpx.Response(200, content=_parquet_bytes([{"value": index} for index in range(3)]))
+        if request.url.path.endswith("/0001.parquet"):
+            return httpx.Response(200, content=_parquet_bytes([{"value": index} for index in range(3, 6)]))
+        return httpx.Response(404, text="unexpected URL")
+
+    _install_mock_transport(monkeypatch, handler)
+    rows, total = asyncio.run(benchmarks.fetch_rows_parquet(spec, count=3, offset=2))
+
+    assert [row["value"] for row in rows] == [2, 3, 4]
+    assert total == 6
+    assert requested_paths == [
+        "/api/datasets/openai/gsm8k/parquet",
+        "/datasets/openai/gsm8k/resolve/refs/convert/parquet/main/test/0000.parquet",
+        "/datasets/openai/gsm8k/resolve/refs/convert/parquet/main/test/0001.parquet",
+    ]
+
+
+def test_fetch_rows_auto_falls_back_to_dataset_server(monkeypatch):
+    requested_paths = []
+
+    def handler(request):
+        requested_paths.append(request.url.path)
+        if request.url.path == "/api/datasets/openai/gsm8k/parquet":
+            return httpx.Response(502, text="Bad Gateway")
+        assert request.url.path == "/rows"
+        assert request.url.params["offset"] == "7"
+        return httpx.Response(200, json={
+            "num_rows_total": 1319,
+            "rows": [{"row_idx": 7, "row": GSM8K_ROW}],
+        })
+
+    _install_mock_transport(monkeypatch, handler)
+    rows, total = asyncio.run(benchmarks.fetch_rows(
+        BENCHMARKS["gsm8k"], count=1, offset=7, backend="auto",
+    ))
+
+    assert rows == [GSM8K_ROW]
+    assert total == 1319
+    assert requested_paths == ["/api/datasets/openai/gsm8k/parquet", "/rows"]
+
+
+def test_fetch_rows_parquet_rejects_gateway_html(monkeypatch):
+    def handler(request):
+        if request.url.path == "/api/datasets/openai/gsm8k/parquet":
+            return httpx.Response(200, json={
+                "main": {"test": ["https://hf-mirror.com/api/datasets/openai/gsm8k/parquet/main/test/0.parquet"]},
+            })
+        return httpx.Response(200, content=b"<html>Cloudflare error</html>")
+
+    _install_mock_transport(monkeypatch, handler)
+    with pytest.raises(benchmarks.BenchmarkError, match="有效的 Parquet"):
+        asyncio.run(benchmarks.fetch_rows_parquet(BENCHMARKS["gsm8k"], count=1, offset=0))

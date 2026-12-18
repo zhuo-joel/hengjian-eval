@@ -5,8 +5,10 @@
     python scripts/collect_benchmarks.py --list
     python scripts/collect_benchmarks.py --benchmark gsm8k --count 50
     python scripts/collect_benchmarks.py --benchmark all --count 20 --offset 0
+    python scripts/collect_benchmarks.py --benchmark all --count 50 --backend parquet
 
-网络受限时可将 HF_DATASETS_SERVER_URL 指向可访问的 Dataset Server 兼容服务。
+默认 auto 优先通过 HF_ENDPOINT（默认 hf-mirror.com）读取 Parquet，失败再回退
+Dataset Server；也可用 HF_DATASETS_SERVER_URL 指定兼容的 rows 服务。
 """
 
 from __future__ import annotations
@@ -38,17 +40,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--count", type=int, default=50, help=f"每个数据集收集条数，1-{MAX_IMPORT_COUNT}")
     parser.add_argument("--offset", type=int, default=0, help="官方 split 内的零起始偏移量")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "benchmarks")
-    parser.add_argument("--base-url", default=None, help="可选的 Dataset Server 兼容服务地址")
+    parser.add_argument("--base-url", default=None, help="可选的 Dataset Server 兼容服务地址，强制走 rows")
+    parser.add_argument("--backend", choices=["auto", "parquet", "rows"], default=None, help="下载通道，默认读取 HF_DOWNLOAD_BACKEND 或 auto")
+    parser.add_argument("--endpoint", default=None, help="Parquet 镜像地址，默认读取 HF_ENDPOINT 或 hf-mirror.com")
     parser.add_argument("--list", action="store_true", help="只列出可用数据集")
     return parser.parse_args()
 
 
 async def collect_one(spec_id: str, args: argparse.Namespace) -> dict:
     spec = BENCHMARKS[spec_id]
-    rows, total = await fetch_rows(spec, count=args.count, offset=args.offset, base_url=args.base_url)
+    rows, total = await fetch_rows(
+        spec,
+        count=args.count,
+        offset=args.offset,
+        base_url=args.base_url,
+        backend=args.backend,
+        endpoint=args.endpoint,
+    )
     items = build_items(spec, rows, offset=args.offset)
     metadata = dataset_metadata(spec, offset=args.offset, count=len(items), total=total)
     metadata["collected_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    metadata["requested_download_backend"] = "rows" if args.base_url else (args.backend or "auto")
 
     target_dir = args.output / spec.id
     target_dir.mkdir(parents=True, exist_ok=True)
