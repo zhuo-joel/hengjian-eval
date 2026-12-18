@@ -286,7 +286,29 @@ function updateProviderFields(resetValues = true) {
 function openTestModel(id) {
   const model = modelById(id);
   if (!model) return;
-  openModal(`${modalHeader(`测试 · ${model.name}`, model.model)}<form id="test-model-form" data-id="${esc(id)}"><div class="modal-body"><div class="form-field"><label>测试提示词</label><textarea class="textarea" name="prompt" required>请用一句话介绍你自己。</textarea></div><div id="test-result"></div></div><div class="modal-foot"><span class="foot-note">真实模型调用会产生厂商费用</span><button class="button" type="button" data-action="close-modal">关闭</button><button class="button primary" type="submit">${icon("play")}发送测试</button></div></form>`);
+  openModal(`${modalHeader(`测试 · ${model.name}`, model.model)}<form id="test-model-form" data-id="${esc(id)}"><div class="modal-body"><div class="form-field"><label>测试提示词</label><textarea class="textarea" name="prompt" required>请用一句话介绍你自己。</textarea></div><div id="test-result" aria-live="polite"></div></div><div class="modal-foot"><span class="foot-note">真实模型调用会产生厂商费用</span><button class="button" type="button" data-action="close-modal">关闭</button><button class="button primary" type="submit">${icon("play")}发送测试</button></div></form>`);
+}
+
+function modelTestResultHTML(result) {
+  const content = String(result.content || "");
+  const reasoning = String(result.reasoning_content || "");
+  const totalTokens = Number(result.prompt_tokens || 0) + Number(result.completion_tokens || 0);
+  return `<section class="test-response" aria-label="模型测试结果">
+    <div class="test-response-head">
+      <span class="test-response-check">${icon("check")}</span>
+      <div class="test-response-title"><h3>模型响应成功</h3><p>本次调用已完成</p></div>
+      <div class="test-response-metrics">
+        <span title="响应延迟">${icon("clock")}<strong>${fmtNumber(result.latency_ms)}</strong><small>ms</small></span>
+        <span title="输入与输出 Token 总数">${icon("token")}<strong>${fmtNumber(totalTokens)}</strong><small>Token</small></span>
+      </div>
+    </div>
+    <article class="test-answer">
+      <header><div class="test-section-title"><span>${icon("spark")}</span><h4>最终回答</h4></div><button class="test-copy" type="button" data-action="copy-test-response">${icon("copy")}复制</button></header>
+      <div class="test-answer-content" id="test-answer-content">${esc(content || "模型未返回可见文本内容。")}</div>
+    </article>
+    ${reasoning ? `<details class="test-reasoning"><summary><span class="test-section-title"><span>${icon("model")}</span><span><strong>思考过程</strong><small>点击展开 · 内容过长时可独立滚动</small></span></span>${icon("chevron")}</summary><div class="test-reasoning-content">${esc(reasoning)}</div></details>` : ""}
+    <div class="test-response-foot"><span>输入 ${fmtNumber(result.prompt_tokens)} Token</span><i></i><span>输出 ${fmtNumber(result.completion_tokens)} Token</span></div>
+  </section>`;
 }
 
 function openDatasetModal() {
@@ -518,9 +540,17 @@ async function handleSubmit(event) {
       await refreshCommon(); closeModal(); toast(modelId ? "模型配置已更新" : "模型已接入"); renderModels();
     }
     if (form.id === "test-model-form") {
-      const result = await api(`/api/models/${encodeURIComponent(form.dataset.id)}/test`, { method: "POST", body: { prompt: form.elements.prompt.value } });
-      document.getElementById("test-result").innerHTML = `<div class="form-section"><h3>模型响应</h3><p>${result.latency_ms} ms · ${result.prompt_tokens + result.completion_tokens} Token</p></div><div class="test-output"></div>`;
-      document.querySelector("#test-result .test-output").textContent = result.content;
+      const resultRoot = document.getElementById("test-result");
+      resultRoot.innerHTML = `<div class="test-request-loading"><span class="spinner"></span><div><strong>正在等待模型响应</strong><p>已发送测试提示词，请稍候…</p></div></div>`;
+      let result;
+      try {
+        result = await api(`/api/models/${encodeURIComponent(form.dataset.id)}/test`, { method: "POST", body: { prompt: form.elements.prompt.value } });
+      } catch (error) {
+        resultRoot.innerHTML = `<div class="test-request-error" role="alert"><span>${icon("alert")}</span><div><strong>模型调用失败</strong><p>${esc(error.message)}</p></div></div>`;
+        toast("模型调用失败，请查看响应区详情", "error");
+        return;
+      }
+      resultRoot.innerHTML = modelTestResultHTML(result);
       toast("模型调用成功");
     }
     if (form.id === "kvv-form") {
@@ -624,6 +654,13 @@ document.addEventListener("click", async event => {
   if (action === "copy-result") {
     const row = state.currentRun?.results.find(item => item.id === target.dataset.id);
     try { await navigator.clipboard.writeText(row?.output || ""); toast("回答已复制"); } catch { toast("浏览器未允许剪贴板访问", "error"); }
+  }
+  if (action === "copy-test-response") {
+    try {
+      await navigator.clipboard.writeText(document.getElementById("test-answer-content")?.textContent || "");
+      target.innerHTML = `${icon("check")}已复制`;
+      toast("最终回答已复制");
+    } catch { toast("浏览器未允许剪贴板访问", "error"); }
   }
 });
 

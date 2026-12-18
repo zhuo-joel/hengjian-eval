@@ -239,7 +239,48 @@ details.advanced .advanced-body { padding: 16px; border-top: 1px solid var(--lin
 .upload-zone input { max-width: 100%; margin: 12px 0; }
 .info-box { padding: 12px 14px; border: 1px solid #dfe4f4; border-radius: 9px; background: #f6f8ff; color: #56617a; font-size: 11px; line-height: 1.7; }
 .info-box.warning { border-color: #f0dfc2; background: #fffaf0; color: #886127; }
-.test-output { max-height: 280px; overflow: auto; padding: 14px; border-radius: 9px; background: #f6f7fa; white-space: pre-wrap; line-height: 1.75; font-size: 12px; }
+.test-response { display: grid; gap: 12px; margin-top: 4px; }
+.test-response-head { display: flex; align-items: center; gap: 11px; padding: 14px 15px; border: 1px solid #dce9e2; border-radius: 12px; background: linear-gradient(120deg,#f5fbf7,#fbfcfa); }
+.test-response-check { flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #e2f3e9; color: #2d7b53; }
+.test-response-check svg { width: 18px; height: 18px; stroke-width: 2.2; }
+.test-response-title { min-width: 0; }
+.test-response-title h3 { margin: 0; color: #275f45; font-size: 13px; font-weight: 650; }
+.test-response-title p { margin: 3px 0 0; color: #779083; font-size: 10px; }
+.test-response-metrics { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.test-response-metrics > span { display: flex; align-items: baseline; gap: 4px; min-height: 34px; padding: 7px 10px; border: 1px solid #e1ece5; border-radius: 8px; background: rgba(255,255,255,.8); color: #547161; white-space: nowrap; }
+.test-response-metrics svg { align-self: center; width: 13px; height: 13px; margin-right: 2px; color: #72927f; }
+.test-response-metrics strong { color: #354f41; font-size: 12px; font-variant-numeric: tabular-nums; }
+.test-response-metrics small { font-size: 9px; }
+.test-answer { overflow: hidden; border: 1px solid #e2e3f0; border-radius: 12px; background: #fff; box-shadow: 0 4px 16px rgba(31,38,71,.035); }
+.test-answer > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; border-bottom: 1px solid #eeeff5; background: #fafaff; }
+.test-section-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.test-section-title > span:first-child:not(:last-child) { flex: 0 0 auto; width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; background: var(--primary-soft); color: var(--primary); }
+.test-section-title svg { width: 14px; height: 14px; }
+.test-section-title h4 { margin: 0; color: #34345c; font-size: 12px; font-weight: 650; }
+.test-copy { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; }
+.test-copy:hover { background: #efeffa; color: var(--primary); }
+.test-copy svg { width: 13px; height: 13px; }
+.test-answer-content { max-height: 300px; overflow-y: auto; padding: 17px 18px; color: #293249; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; font-size: 13px; }
+.test-reasoning { overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: #fafbfc; }
+.test-reasoning > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; list-style: none; cursor: pointer; user-select: none; }
+.test-reasoning > summary::-webkit-details-marker { display: none; }
+.test-reasoning > summary:hover { background: #f5f5fa; }
+.test-reasoning > summary > svg { flex: 0 0 auto; width: 15px; height: 15px; color: var(--subtle); transition: transform .18s ease; }
+.test-reasoning[open] > summary > svg { transform: rotate(90deg); }
+.test-reasoning .test-section-title > span:first-child { background: #eceef4; color: #737b91; }
+.test-reasoning .test-section-title strong { display: block; color: #434b60; font-size: 11px; font-weight: 600; }
+.test-reasoning .test-section-title small { display: block; margin-top: 3px; color: var(--subtle); font-size: 9px; font-weight: 400; }
+.test-reasoning-content { max-height: 260px; overflow-y: auto; padding: 15px 17px; border-top: 1px solid var(--line); color: #626b80; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.85 "SFMono-Regular",Consolas,monospace; }
+.test-response-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 3px; color: var(--subtle); font-size: 9px; font-variant-numeric: tabular-nums; }
+.test-response-foot i { width: 2px; height: 2px; border-radius: 50%; background: #b0b5c3; }
+.test-request-loading, .test-request-error { display: flex; align-items: flex-start; gap: 11px; margin-top: 4px; padding: 15px; border: 1px solid #e1e4f1; border-radius: 11px; background: #f8f9fd; }
+.test-request-loading .spinner { flex: 0 0 auto; margin-top: 2px; }
+.test-request-loading strong, .test-request-error strong { display: block; font-size: 12px; }
+.test-request-loading p, .test-request-error p { margin: 4px 0 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; font-size: 11px; }
+.test-request-error { border-color: #f0dce0; background: #fff9fa; color: var(--danger); }
+.test-request-error > span { flex: 0 0 auto; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: #fbe9ec; }
+.test-request-error svg { width: 15px; height: 15px; }
+.test-request-error p { color: #9d5360; }
 .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .detail-block { min-width: 0; }
 .detail-block.full { grid-column: 1 / -1; }
@@ -309,6 +350,10 @@ details.advanced .advanced-body { padding: 16px; border-top: 1px solid var(--lin
   .modal-head, .modal-body, .modal-foot { padding-left: 18px; padding-right: 18px; }
   .modal-foot { flex-wrap: wrap; }
   .modal-foot .foot-note { width: 100%; margin-bottom: 4px; }
+  .test-response-head { display: grid; grid-template-columns: 34px minmax(0,1fr); }
+  .test-response-metrics { grid-column: 1 / -1; width: 100%; margin: 3px 0 0; }
+  .test-response-metrics > span { flex: 1; justify-content: center; }
+  .test-response-foot { flex-wrap: wrap; }
   .filter-bar .search { min-width: 100%; margin-left: 0; }
   .model-summary-main { grid-template-columns: 1fr 60px; }
   .model-summary-main .progress-label { display: none; }
