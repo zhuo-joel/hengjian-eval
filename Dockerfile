@@ -6,16 +6,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt uv
-COPY scripts/install_kvv.sh ./scripts/install_kvv.sh
-ARG KVV_CHECKOUT_COMMIT=28399351e21dfb5ed94d509c7fb1874b1fea7d20
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends git git-lfs \
-    && KVV_SKIP_DEPENDENCIES=1 KVV_CHECKOUT_COMMIT="${KVV_CHECKOUT_COMMIT}" bash ./scripts/install_kvv.sh \
-    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+COPY scripts ./scripts
 COPY examples ./examples
 COPY run.py ./
 RUN mkdir -p /app/data
 EXPOSE 8000
+
+# KVV 依赖的 third_party/Kimi-Vendor-Verifier 通过运行时卷挂载提供（见 docker-compose.yml），
+# 避免构建期在容器内执行 git clone / git lfs pull。
 CMD ["python", "run.py", "--host", "0.0.0.0", "--port", "8000"]
