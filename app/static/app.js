@@ -40,6 +40,19 @@ const KVV_STATUS = {
   failed: ["检测未通过", "danger"], cancelled: ["已取消", "warning"], interrupted: ["已中断", "warning"],
 };
 const KVV_MODE_NAMES = { full: "完整检测", quick: "快速预检", custom: "自定义阶段" };
+const KVV_STAGE_HELP = {
+  beam_judge: "检验约 100 万 Token 长对话中的长期记忆；由裁判模型按评分标准为上一阶段的回答打分。",
+  ocrbench: "识别图片、扫描件和截图中的文字，检查 OCR 文字识别与提取能力。",
+  mmmu: "多模态视觉问答：理解图表、示意图和题目内容，并结合视觉信息进行推理。",
+  aime2025: "使用 AIME 2025 题目检验数学推理能力；K2 系列使用，K3 起不再纳入。",
+  toolcall: "长上下文工具调用回归：检查重复调用、错误调用、参数问题及单步纠错能力。",
+  deepswe_external: "在 Pier 外部运行 113 道编程 Agent 题；这里只校验你提交的分数与报告凭证。",
+};
+const KVV_EFFORT_HELP = {
+  low: "low：低推理投入，通常更快、消耗较低；测试题目不变。",
+  high: "high：更高推理投入，通常更慢、Token 消耗更多；测试题目不变。",
+  max: "max：最高推理投入，通常耗时与消耗最高；得分不保证必然更高。",
+};
 const state = {
   providers: [], models: [], datasets: [], currentRun: null, currentKvv: null,
   resultFilters: { model: "", category: "", status: "", search: "" }, poll: null,
@@ -370,10 +383,10 @@ function openKvvModal(modelId = "") {
   openModal(`${modalHeader("发起 KVV 检测", "完整检测用于准入；快速预检与自定义阶段仅用于诊断")}
     <form id="kvv-form"><div class="modal-body">
       <div class="form-grid">
-        <div class="form-field"><label>受检 Kimi 模型 <em>*</em></label><select class="select" name="model_id">${kimiModels.map(model => `<option value="${esc(model.id)}" ${model.id === selected.id ? "selected" : ""}>${esc(model.name)} · ${esc(model.model)}</option>`).join("")}</select></div>
-        <div class="form-field"><label>模型系列</label><select class="select" name="profile"><option value="auto">自动识别</option><option value="k3_1">K3.1 Pro</option><option value="k3">K3</option><option value="k2">K2 系列</option></select></div>
-        <div class="form-field"><label>Thinking 参数协议</label><select class="select" name="think_mode"><option value="kimi" ${selected.provider === "kimi" ? "selected" : ""}>Kimi 官方协议</option><option value="opensource" ${selected.provider !== "kimi" ? "selected" : ""}>Open-source（vLLM 等）</option></select></div>
-        <div class="form-field"><label>Token 参数名</label><select class="select" name="token_param"><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></div>
+        <div class="form-field"><label>受检 Kimi 模型 <em>*</em></label><select class="select" name="model_id">${kimiModels.map(model => `<option value="${esc(model.id)}" ${model.id === selected.id ? "selected" : ""}>${esc(model.name)} · ${esc(model.model)}</option>`).join("")}</select><small>结果只适用于当前模型配置；修改模型、端点或请求参数后需要重新检测。</small></div>
+        <div class="form-field"><label>模型系列</label><select class="select" name="profile"><option value="auto">自动识别</option><option value="k3_1">K3.1 Pro</option><option value="k3">K3</option><option value="k2">K2 系列</option></select><small>决定官方阶段、请求参数和默认参考值；不确定时保持“自动识别”。</small></div>
+        <div class="form-field"><label>Thinking 参数协议</label><select class="select" name="think_mode"><option value="kimi" ${selected.provider === "kimi" ? "selected" : ""}>Kimi 官方协议</option><option value="opensource" ${selected.provider !== "kimi" ? "selected" : ""}>Open-source（vLLM 等）</option></select><small>官方 Kimi 服务选 Kimi；vLLM 等自建服务按其实际协议选择 Open-source。</small></div>
+        <div class="form-field"><label>Token 参数名</label><select class="select" name="token_param"><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select><small>选择与当前端点兼容的输出长度字段；不兼容时测试会明确报参数错误。</small></div>
       </div>
       <div class="form-section"><h3>检测模式</h3><p>非完整模式即使全部通过，也不会改变模型的 KVV 准入状态。单阶段失败会保留失败原因并继续执行其余已选阶段，全部结束后汇总结果。</p></div>
       <div class="checkbox-grid kvv-mode-grid">
@@ -386,7 +399,8 @@ function openKvvModal(modelId = "") {
       <div class="form-field" id="kvv-judge-field"><label>BEAM 裁判模型 <em>*</em></label><select class="select" name="judge_model_id">${judgeOptions}</select><small>官方脚本示例使用 kimi-k2.6、temperature=1.0；裁判调用会产生额外费用。</small></div>
       <div id="kvv-default-note" class="info-box"></div>
       <div class="form-section"><h3>阶段阈值（0–1）</h3><p id="kvv-stage-summary">正在读取官方阶段与参考值…</p></div>
-      <div class="form-grid" id="kvv-thresholds">${pageLoading("正在读取阈值…")}</div>
+      <div class="kvv-threshold-guide"><strong>如何填写？</strong><span>实测得分达到或超过阈值，该阶段才记为通过。官方参考值仅作为默认阈值，不是你的实测成绩，也不代表统一合格线；不同任务的评分口径不能直接横向比较。</span></div>
+      <div class="form-grid kvv-threshold-grid" id="kvv-thresholds">${pageLoading("正在读取阈值…")}</div>
       <label class="check-inline cost-check"><input type="checkbox" name="acknowledge_cost" value="true" required><span id="kvv-cost-note">我已了解完整 KVV 可能运行约 15 小时或更久，并产生大量受检模型与裁判模型 API 费用。</span></label>
     </div><div class="modal-foot"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">${icon("shield")}确认并启动</button></div></form>`, "large");
   updateKvvDefaults();
@@ -397,6 +411,15 @@ function kvvSelectedStageKeys(form, data) {
   if (mode === "full") return data.stages.map(stage => stage.stage_key);
   if (mode === "quick") return data.stages.filter(stage => stage.kind === "preflight").map(stage => stage.stage_key);
   return Array.from(form.querySelectorAll('input[name="stage_ids"]:checked')).map(input => input.value);
+}
+
+function kvvStageDescription(stageKey) {
+  const [family, effort] = stageKey.split("_");
+  const base = KVV_STAGE_HELP[stageKey] || KVV_STAGE_HELP[family] || "按照官方 KVV 阶段定义执行并校验结果。";
+  let modeHelp = KVV_EFFORT_HELP[effort] || "";
+  if (stageKey.endsWith("_non_thinking")) modeHelp = "非思考模式：不启用推理过程。";
+  else if (stageKey.endsWith("_thinking")) modeHelp = "思考模式：启用模型推理过程。";
+  return `${base}${modeHelp ? ` ${modeHelp}` : ""}`;
 }
 
 function renderKvvModePanel(data) {
@@ -419,7 +442,8 @@ function renderKvvModePanel(data) {
   container.innerHTML = scoreStages.length ? scoreStages.map(stage => {
     const key = `threshold_${stage.stage_key}`;
     const value = Object.prototype.hasOwnProperty.call(previous, key) ? previous[key] : (stage.default_threshold ?? "");
-    return `<div class="form-field threshold-field"><label>${esc(stage.name)} <em>*</em></label><input class="input" type="number" name="${esc(key)}" min="0" max="1" step="0.0001" value="${esc(value)}" required><small>${esc(stage.stage_key)}${stage.default_threshold == null ? " · 无官方参考值" : " · 官方参考值"}</small></div>`;
+    const source = stage.default_threshold == null ? "需自定义阈值" : "官方参考值";
+    return `<div class="form-field threshold-field"><div class="threshold-heading"><label for="${esc(key)}">${esc(stage.name)} <em title="此计分阶段必须填写阈值">*</em></label><span class="threshold-source${stage.default_threshold == null ? " custom" : ""}">${source}</span></div><p class="threshold-description">${esc(kvvStageDescription(stage.stage_key))}</p><input class="input" id="${esc(key)}" type="number" name="${esc(key)}" min="0" max="1" step="0.0001" value="${esc(value)}" aria-label="${esc(stage.name)}通过阈值" required><small class="threshold-key">${esc(stage.stage_key)} · 得分 ≥ 此值即通过</small></div>`;
   }).join("") : '<div class="info-box" style="grid-column:1/-1">本次选择没有计分阶段，无需配置阈值。</div>';
 
   const modeNote = document.getElementById("kvv-mode-note");
@@ -433,7 +457,7 @@ function renderKvvModePanel(data) {
   if (mode === "custom" && !selected.length) selectionError = "请至少选择一个阶段。";
   if (mode === "custom" && selectedKeys.includes("beam_judge") && !selectedKeys.includes("beam_generate")) selectionError = "BEAM 裁判评分必须同时选择 BEAM 回答生成。";
   modeNote.innerHTML = `${notes[mode]}${selectionError ? `<br><strong>${esc(selectionError)}</strong>` : ""}`;
-  document.getElementById("kvv-stage-summary").textContent = `本次包含 ${scoreStages.length} 个计分阶段。自动预填值不是官方统一合格线，空白项必须填写。`;
+  document.getElementById("kvv-stage-summary").textContent = `本次包含 ${scoreStages.length} 个计分阶段；带 * 的阈值必须填写，取值范围为 0–1。`;
   document.getElementById("kvv-cost-note").textContent = {
     full: "我已了解完整 KVV 可能运行约 15 小时或更久，并产生大量受检模型与裁判模型 API 费用。",
     quick: "我已了解快速预检仍可能调用受检模型并产生少量 API 费用，但不执行付费 Benchmark。",

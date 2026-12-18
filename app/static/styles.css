@@ -301,7 +301,17 @@ details.advanced .advanced-body { padding: 16px; border-top: 1px solid var(--lin
 .kvv-gate-note svg { flex: 0 0 auto; width: 17px; }
 .kvv-gate-note span { flex: 1; }
 .cost-check { margin-top: 20px; padding: 13px; border: 1px solid #f0dfc2; border-radius: 9px; background: #fffaf0; color: #886127; }
-.threshold-field { padding: 11px; border: 1px solid var(--line); border-radius: 9px; background: #fafbfc; }
+.kvv-threshold-guide { display: flex; align-items: flex-start; gap: 10px; margin: -3px 0 14px; padding: 12px 14px; border: 1px solid #e1e4f2; border-radius: 10px; background: #f7f8fd; color: #5c657b; font-size: 11px; line-height: 1.7; }
+.kvv-threshold-guide strong { flex: 0 0 auto; color: #3d4460; }
+.kvv-threshold-grid { align-items: stretch; }
+.threshold-field { align-content: start; gap: 8px; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfc; }
+.threshold-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.threshold-heading label { line-height: 1.5; }
+.threshold-source { flex: 0 0 auto; padding: 3px 7px; border-radius: 6px; background: #eceffc; color: #646bb0; font-size: 9px; white-space: nowrap; }
+.threshold-source.custom { background: #fff0d9; color: #946727; }
+.threshold-description { min-height: 52px; margin: 0; color: #626b7e; font-size: 11px; line-height: 1.65; }
+.threshold-field .input { background: #fff; font-variant-numeric: tabular-nums; }
+.threshold-field .threshold-key { padding-top: 7px; border-top: 1px solid #eceef3; color: var(--subtle); overflow-wrap: anywhere; line-height: 1.5; }
 .kvv-mode-grid .check-card { min-height: 72px; }
 .kvv-mode-grid .check-card small, .kvv-stage-grid .check-card small { white-space: normal; }
 .kvv-stage-grid { grid-template-columns: repeat(2,minmax(0,1fr)); max-height: 300px; margin-bottom: 18px; padding: 1px; overflow-y: auto; }
@@ -354,6 +364,8 @@ details.advanced .advanced-body { padding: 16px; border-top: 1px solid var(--lin
   .test-response-metrics { grid-column: 1 / -1; width: 100%; margin: 3px 0 0; }
   .test-response-metrics > span { flex: 1; justify-content: center; }
   .test-response-foot { flex-wrap: wrap; }
+  .kvv-threshold-guide { display: grid; gap: 4px; }
+  .threshold-description { min-height: 0; }
   .filter-bar .search { min-width: 100%; margin-left: 0; }
   .model-summary-main { grid-template-columns: 1fr 60px; }
   .model-summary-main .progress-label { display: none; }
